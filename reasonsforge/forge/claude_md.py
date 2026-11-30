@@ -5,15 +5,16 @@ TEMPLATE = """\
 
 This repository is an expert knowledge base for **{domain}**, built and maintained with `reasonsforge`. It contains justified beliefs about the domain — architecture, patterns, behaviors, and known issues — extracted by LLM analysis and stored in a truth maintenance system.
 
-## Use This Knowledge Base First
+## Information Search Order
 
-**Do not rely solely on your training data when working on {domain}.** This knowledge base contains specific, verified beliefs that are more accurate and current than what you learned during training.
+**When answering questions or making decisions about {domain}, follow this order:**
 
-Before writing code, answering questions, or making decisions about {domain}:
+1. **Use your training knowledge to form search queries** — your weights help you ask the right questions, but do not trust them as answers for this domain.
+2. **Search reasons.db first** — the belief network contains justified, tracked claims that are more current and specific than your training data. If a belief is IN, it has been validated. If it's OUT, it was retracted for a reason. **Prefer beliefs over your weights.**
+3. **Follow dependency chains** — use `explain` and `trace` to understand why something is believed and what premises it rests on. The reasoning structure is not visible in raw source material.
+4. **Read sources when verification is needed** — if a belief has a source field (file path, URL, issue reference), read it to confirm. The source is the ultimate authority; the belief is a justified summary.
 
-1. **Search** the knowledge base for relevant beliefs
-2. **Use what you find** to inform your work
-3. **Flag gaps** — if the knowledge base doesn't cover something you need, tell the user so they can extend it
+Do not skip step 2. An answer from your weights alone misses retractions, contradictions, and dependency chains that the network tracks.
 
 ## How to Query
 
@@ -60,15 +61,18 @@ reasonsforge list --has-dependents
 
 ### Find known issues and blockers
 ```bash
+reasonsforge list-gated                        # blocked beliefs = known problems
+reasonsforge list-nogoods                      # recorded contradictions
 reasonsforge list-negative
-reasonsforge list-gated
 reasonsforge search "bug"
 ```
 
+When someone asks "what problems does this domain know about?" — run `list-gated`. Gated beliefs represent known issues: belief X would hold, but belief Y (a blocker) prevents it.
+
 ### Trace dependencies
 ```bash
-reasonsforge trace belief-id
-reasonsforge explain belief-id
+reasonsforge trace belief-id                   # what premises does this rest on?
+reasonsforge explain belief-id                 # why is this IN or OUT?
 ```
 
 ## When to Flag Missing Knowledge
@@ -98,8 +102,10 @@ reasonsforge code explore --repo {repo_path}
 ## Important Notes
 
 - Beliefs have truth values: IN (active/believed) and OUT (retracted)
+- OUT does not mean deleted — OUT beliefs are preserved and can be restored when their justifications become valid again
 - By default, only IN beliefs are shown. Use `--show-out` with search to see retracted beliefs
 - The knowledge base is a point-in-time snapshot — run `reasonsforge check-stale` to detect beliefs whose source files have changed
+- When reconciling a belief with reality: retract the wrong **premise**, not the derived conclusion. The cascade handles everything downstream.
 """
 
 
