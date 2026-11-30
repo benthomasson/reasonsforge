@@ -671,6 +671,17 @@ def register_forge_type_commands(parent_subparsers):
         help="Belief ID being fixed (repeatable). Contradictions with these beliefs are expected, not violations.",
     )
 
+    # fix-filenames — repair case-colliding summary filenames
+    cs = code_sub.add_parser(
+        "fix-filenames",
+        help="Fix case-colliding summary filenames (macOS compatibility)",
+    )
+    cs.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would be renamed without changing anything",
+    )
+
     # product — product data from issue trackers
     p = parent_subparsers.add_parser(
         "product", help="Analyze product data from issue trackers"
@@ -1435,6 +1446,7 @@ def _cmd_code(args):
         cmd_verify as _code_verify,
         cmd_verify_fix as _code_verify_fix,
         cmd_walk_commits as _code_walk,
+        cmd_fix_filenames as _code_fix_filenames,
     )
     from .code.pipeline import (
         cmd_analyze,
@@ -1466,6 +1478,7 @@ def _cmd_code(args):
         "analyze": cmd_analyze,
         "refine": cmd_refine,
         "explore-propose-accept": cmd_explore_propose_accept,
+        "fix-filenames": _code_fix_filenames,
     }
 
     try:

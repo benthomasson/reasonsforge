@@ -4759,3 +4759,72 @@ def cmd_file_issues(args):
         print(f"\nFiled {len(filed)} issue(s), skipped {len(skipped_ids)}")
         for bid, url in filed:
             print(f"  {bid}: {url}")
+
+
+def cmd_fix_filenames(args):
+    """Fix case-colliding summary filenames for case-insensitive filesystems.
+
+    Uses git ls-files to find collisions (the filesystem can't show both files
+    on a case-insensitive volume, but git tracks them separately).
+    """
+    summaries_dir = Path("summaries")
+    if not summaries_dir.exists():
+        print("No summaries/ directory found.")
+        return
+
+    dry_run = getattr(args, "dry_run", False)
+
+    result = subprocess.run(
+        ["git", "ls-files", "summaries/"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print("Not a git repository or git ls-files failed.")
+        return
+
+    tracked = [line for line in result.stdout.strip().splitlines() if line]
+
+    groups: dict[str, list[str]] = {}
+    for path in tracked:
+        groups.setdefault(path.lower(), []).append(path)
+
+    collisions = {k: v for k, v in groups.items() if len(v) > 1}
+
+    if not collisions:
+        print("No case collisions found.")
+        return
+
+    all_lower = {p.lower() for p in tracked}
+    renames = []
+    for paths in collisions.values():
+        paths.sort()
+        for dup in paths[1:]:
+            p = Path(dup)
+            stem = p.stem
+            suffix = p.suffix
+            parent = p.parent
+            n = 2
+            while True:
+                candidate = str(parent / f"{stem}-{n}{suffix}")
+                if candidate.lower() not in all_lower:
+                    break
+                n += 1
+            all_lower.add(candidate.lower())
+            renames.append((dup, candidate))
+
+    print(f"Found {len(collisions)} collision(s), {len(renames)} file(s) to rename:\n")
+    for old, new in renames:
+        print(f"  {old} -> {new}")
+
+    if dry_run:
+        print("\nDry run — no changes applied.")
+        return
+
+    for old, new in renames:
+        subprocess.run(
+            ["git", "mv", "--force", old, new],
+            check=True,
+        )
+
+    print(f"\nRenamed {len(renames)} file(s). Commit the result to fix the collision.")
