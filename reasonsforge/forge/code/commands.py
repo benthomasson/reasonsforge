@@ -120,7 +120,7 @@ def _get_lang(args, repo_path=None):
 
 
 def _sanitize_path_for_filename(path: str) -> str:
-    name = path.replace("/", "-").replace("\\", "-")
+    name = path.replace("/", "-").replace("\\", "-").lower()
     if "." in name:
         name = name.rsplit(".", 1)[0]
     name = name.lstrip("-")
@@ -308,6 +308,7 @@ def cmd_init(args):
         pass
 
     from ..init_cmd import write_gitignore
+
     write_gitignore(repo_path)
 
     from ..claude_md import write_claude_md_if_missing
