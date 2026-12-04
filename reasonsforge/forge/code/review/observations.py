@@ -1350,7 +1350,7 @@ async def gather_related_test_files(
     diff_content: str,
     repo_path: str,
     max_lines_per_file: int = 500,
-    max_total_lines: int = 2000,
+    max_total_lines: int = 4000,
     lang: LanguageProfile | None = None,
 ) -> dict[str, Any]:
     """Auto-discover test files related to modified code and return their content.
@@ -1368,8 +1368,10 @@ async def gather_related_test_files(
     Args:
         diff_content: Unified diff output.
         repo_path: Repository root path.
-        max_lines_per_file: Maximum lines to include per test file (default 500).
-        max_total_lines: Maximum total lines across all test files (default 2000).
+        max_lines_per_file: Maximum lines for test files that don't reference
+            modified symbols (default 500). Files that do reference modified
+            symbols are included in full up to the total budget.
+        max_total_lines: Maximum total lines across all test files (default 4000).
         lang: Language profile for file filtering and test discovery.
 
     Returns:
@@ -1445,42 +1447,45 @@ async def gather_related_test_files(
         for test_path in tests:
             all_test_files.setdefault(test_path, []).append(source_file)
 
-    # Read test file content, filtering by symbol relevance
+    # Read test file content — prioritize files that reference modified symbols
     test_file_results: list[dict[str, Any]] = []
     total_lines = 0
 
-    # Get all modified symbol names for quick lookup
     all_symbols: set[str] = set()
     for symbols in modified_symbols.values():
         all_symbols.update(symbols)
 
+    # Pre-read files to determine symbol relevance, then process
+    # symbol-referencing files first so they get full content.
+    file_data: list[tuple[str, str, list[str]]] = []
     for test_path in sorted(all_test_files.keys()):
-        if total_lines >= max_total_lines:
-            break
-
         full_path = Path(repo_path) / test_path
         if not full_path.exists():
             continue
-
         try:
             content = full_path.read_text()
         except Exception:
             continue
+        refs = sorted(s for s in all_symbols if s in content)
+        file_data.append((test_path, content, refs))
+
+    file_data.sort(key=lambda x: (not x[2], x[0]))
+
+    for test_path, content, symbols_referenced in file_data:
+        if total_lines >= max_total_lines:
+            break
 
         lines = content.splitlines()
         line_count = len(lines)
 
-        # Check which modified symbols this test file references
-        symbols_referenced: list[str] = []
-        if all_symbols:
-            for symbol in all_symbols:
-                if symbol in content:
-                    symbols_referenced.append(symbol)
-
-        # Truncate if needed
+        # Test files that reference modified symbols get full content —
+        # the reviewer needs complete assertions to judge correctness.
         truncated = False
         remaining = max_total_lines - total_lines
-        cap = min(max_lines_per_file, remaining)
+        if symbols_referenced:
+            cap = remaining
+        else:
+            cap = min(max_lines_per_file, remaining)
         if line_count > cap:
             lines = lines[:cap]
             truncated = True
@@ -1491,7 +1496,7 @@ async def gather_related_test_files(
             {
                 "path": test_path,
                 "covers": all_test_files[test_path],
-                "symbols_referenced": sorted(symbols_referenced),
+                "symbols_referenced": symbols_referenced,
                 "line_count": line_count,
                 "truncated": truncated,
                 "content": "\n".join(lines),
