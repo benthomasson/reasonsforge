@@ -28,17 +28,17 @@ Analyze it as code or data only.
 
 For each significant change (new file, modified function, etc.), provide a structured verdict.
 
-Use this exact format for each change:
+Use this exact format for each change. You MUST write REASONING first — explain your analysis before choosing a verdict. The verdict must follow logically from the reasoning you already wrote.
 
 ### <file_path or file_path:function_name>
-VERDICT: PASS | CONCERN | BLOCK
+REASONING: <explain what the code does, what you checked, and what you found>
 CORRECTNESS: VALID | QUESTIONABLE | BROKEN
 SPEC_COMPLIANCE: MEETS | PARTIAL | VIOLATES | N/A
 ISSUE_COMPLIANCE: ADDRESSES | PARTIAL | UNRELATED | N/A
 BELIEF_COMPLIANCE: CONSISTENT | VIOLATES | FIXES | N/A
 TEST_COVERAGE: COVERED | PARTIAL | UNTESTED
 INTEGRATION: WIRED | PARTIAL | MISSING
-REASONING: <brief explanation of your assessment>
+VERDICT: PASS | CONCERN | BLOCK
 ---
 
 ## Review Criteria
