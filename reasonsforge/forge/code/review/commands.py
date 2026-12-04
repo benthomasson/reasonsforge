@@ -511,9 +511,10 @@ def cmd_review(args) -> None:
         )
 
         for model_review in reviews:
+            safe_model = model_review.model.replace("/", "-").replace(":", "-")
             with open(
                 os.path.join(
-                    output_dir, f"{iter_prefix}-{model_review.model}-response.txt"
+                    output_dir, f"{iter_prefix}-{safe_model}-response.txt"
                 ),
                 "w",
             ) as f:
