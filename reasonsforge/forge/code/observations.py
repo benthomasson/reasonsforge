@@ -29,7 +29,7 @@ async def grep(
     Search for a pattern in the codebase.
 
     Args:
-        pattern: Regex pattern to search for
+        pattern: Fixed string to search for
         repo_path: Repository path
         glob: File glob pattern(s) (default: *.py)
         max_results: Maximum number of results
@@ -42,7 +42,7 @@ async def grep(
         include_args = [f"--include={g}" for g in globs]
         proc = await asyncio.create_subprocess_exec(
             "grep",
-            "-Ern",
+            "-Frn",
             *include_args,
             pattern,
             repo_path,
