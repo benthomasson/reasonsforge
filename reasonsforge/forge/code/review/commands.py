@@ -15,7 +15,7 @@ from ..git_utils import extract_changed_files, get_diff
 from . import Verdict
 from .aggregator import aggregate_reviews
 from .beliefs import filter_beliefs
-from .prompts import build_observe_prompt, build_review_prompt
+from .prompts import build_gap_check_prompt, build_observe_prompt, build_review_prompt
 from .report import format_aggregate_review, format_summary
 from .reviewer import (
     format_preflight_error,
@@ -513,9 +513,7 @@ def cmd_review(args) -> None:
         for model_review in reviews:
             safe_model = model_review.model.replace("/", "-").replace(":", "-")
             with open(
-                os.path.join(
-                    output_dir, f"{iter_prefix}-{safe_model}-response.txt"
-                ),
+                os.path.join(output_dir, f"{iter_prefix}-{safe_model}-response.txt"),
                 "w",
             ) as f:
                 f.write(model_review.raw_response)
@@ -544,6 +542,76 @@ def cmd_review(args) -> None:
     if reviews is None:
         print("Error: No review iterations completed.", file=sys.stderr)
         sys.exit(1)
+
+    # Gap-check: extract self-review limitations and convert to observations
+    limitations_parts = []
+    for review_result in reviews:
+        sr = review_result.self_review
+        if sr and sr.limitations.strip():
+            limitations_parts.append(f"[{review_result.model}] {sr.limitations}")
+
+    if limitations_parts:
+        combined = "\n".join(limitations_parts)
+        print(
+            f"\n=== Gap check ({len(limitations_parts)} model(s) reported limitations) ===",
+            file=sys.stderr,
+        )
+        gap_prompt = build_gap_check_prompt(combined)
+        with open(os.path.join(output_dir, "gap-check-prompt.txt"), "w") as f:
+            f.write(gap_prompt)
+
+        gap_response = asyncio.run(run_model(observe_model, gap_prompt))
+        with open(os.path.join(output_dir, "gap-check-response.txt"), "w") as f:
+            f.write(gap_response)
+
+        gap_obs = parse_observe_response(gap_response)
+        if gap_obs:
+            already = set(all_observations.keys())
+            new_gap_obs = [o for o in gap_obs if o.get("name") not in already]
+            if new_gap_obs:
+                print(
+                    f"Gap check requested {len(new_gap_obs)} new observation(s), re-reviewing...",
+                    file=sys.stderr,
+                )
+                from .observations import run_observations
+
+                gap_results = asyncio.run(run_observations(new_gap_obs, repo))
+                all_observations.update(gap_results)
+                with open(
+                    os.path.join(output_dir, "gap-check-observations.json"), "w"
+                ) as f:
+                    json.dump(gap_results, f, indent=2, default=str)
+
+                review_prompt = build_review_prompt(
+                    diff_content,
+                    spec_content,
+                    observations=all_observations,
+                    beliefs_content=beliefs_content,
+                    issue_content=issue_content,
+                    fixing_beliefs=fixing_beliefs,
+                )
+                reviews = asyncio.run(
+                    review_with_models(
+                        models,
+                        review_prompt,
+                        observations=all_observations,
+                    )
+                )
+                for model_review in reviews:
+                    safe_model = model_review.model.replace("/", "-").replace(":", "-")
+                    with open(
+                        os.path.join(output_dir, f"gap-{safe_model}-response.txt"),
+                        "w",
+                    ) as f:
+                        f.write(model_review.raw_response)
+                print("Gap-check re-review complete.", file=sys.stderr)
+            else:
+                print(
+                    "Gap check: all requested observations already gathered.",
+                    file=sys.stderr,
+                )
+        else:
+            print("Gap check: no actionable limitations found.", file=sys.stderr)
 
     result = aggregate_reviews(diff_ref, reviews, spec)
 
