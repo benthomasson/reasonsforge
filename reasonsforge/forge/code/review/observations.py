@@ -22,7 +22,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
-import importlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -136,6 +135,10 @@ async def exception_hierarchy(
     """
     Show exception class hierarchy (MRO and subclasses).
 
+    Only resolves classes from already-imported modules or builtins.
+    Will not import new modules — the LLM-supplied class_name is untrusted
+    and importing arbitrary modules executes their top-level code.
+
     Args:
         class_name: Fully qualified class name (e.g., "httpx.TransportError")
         repo_path: Optional repo path (unused, for interface consistency)
@@ -144,20 +147,23 @@ async def exception_hierarchy(
         Dict with class name, MRO, and all subclasses (recursive)
     """
     try:
-        # Handle bare names like "ValueError" by assuming builtins
         if "." in class_name:
             module_name, cls_name = class_name.rsplit(".", 1)
-            module = importlib.import_module(module_name)
+            module = sys.modules.get(module_name)
+            if module is None:
+                return {
+                    "error": f"Module {module_name!r} is not loaded; "
+                    "only already-imported modules are available",
+                    "class": class_name,
+                }
             cls = getattr(module, cls_name)
         else:
-            # Try builtins first
             import builtins
 
             cls = getattr(builtins, class_name)
             cls_name = class_name
 
         def get_all_subclasses(c: type) -> list[str]:
-            """Recursively get all subclasses."""
             result = []
             for sub in c.__subclasses__():
                 result.append(f"{sub.__module__}.{sub.__name__}")
