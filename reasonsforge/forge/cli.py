@@ -687,7 +687,20 @@ def register_forge_type_commands(parent_subparsers):
         "rebase",
         help="Rebase a PR branch onto its base branch",
     )
-    cs.add_argument("pr", help="PR number or URL")
+    cs.add_argument("pr", nargs="?", help="PR number or URL")
+    cs_mode = cs.add_mutually_exclusive_group()
+    cs_mode.add_argument(
+        "--continue",
+        dest="rebase_continue",
+        metavar="PR",
+        help="Push completed rebase and clean up",
+    )
+    cs_mode.add_argument(
+        "--abort",
+        dest="rebase_abort",
+        metavar="PR",
+        help="Abort in-progress rebase and clean up",
+    )
 
     # product — product data from issue trackers
     p = parent_subparsers.add_parser(

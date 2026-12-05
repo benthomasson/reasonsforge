@@ -4830,18 +4830,12 @@ def cmd_fix_filenames(args):
     print(f"\nRenamed {len(renames)} file(s). Commit the result to fix the collision.")
 
 
-def cmd_rebase(args):
-    """Rebase a fork PR onto the latest base branch and push back."""
-    pr_ref = getattr(args, "pr", None)
-    if not pr_ref:
-        print("Usage: reasonsforge code rebase <pr-number-or-url>")
-        sys.exit(3)
+def _rebase_run(cmd, **kwargs):
+    return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
-    def _run(cmd, **kwargs):
-        return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
-    # Get PR metadata via gh
-    result = _run(
+def _rebase_get_pr_info(pr_ref):
+    result = _rebase_run(
         [
             "gh",
             "pr",
@@ -4855,8 +4849,111 @@ def cmd_rebase(args):
     if result.returncode != 0:
         print(f"Failed to fetch PR info: {result.stderr.strip()}")
         sys.exit(3)
+    return json.loads(result.stdout)
 
-    pr_info = json.loads(result.stdout)
+
+def _rebase_push_and_cleanup(pr_ref):
+    """Push completed rebase to fork and clean up temp branch/remote."""
+    pr_info = _rebase_get_pr_info(pr_ref)
+    pr_number = pr_info["number"]
+    head_branch = pr_info["headRefName"]
+    head_repo = pr_info.get("headRepository", {})
+    head_owner = pr_info.get("headRepositoryOwner", {})
+    fork_name = head_repo.get("name", "")
+    fork_owner = head_owner.get("login", "")
+
+    tmp_branch = f"_rebase-tmp-{pr_number}"
+    remote_name = f"_rebase-fork-{pr_number}"
+
+    current = _rebase_run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    if current.stdout.strip() != tmp_branch:
+        print(f"Not on rebase branch {tmp_branch} (on {current.stdout.strip()}).")
+        print(f"Check out {tmp_branch} and finish the rebase first.")
+        sys.exit(3)
+
+    # Check for in-progress rebase
+    rebase_dir = _rebase_run(["git", "rev-parse", "--git-dir"])
+    git_dir = rebase_dir.stdout.strip()
+    for marker in ["rebase-merge", "rebase-apply"]:
+        check = _rebase_run(["test", "-d", f"{git_dir}/{marker}"])
+        if check.returncode == 0:
+            print("Rebase is still in progress. Finish resolving conflicts first:")
+            print("  git add <resolved-files>")
+            print("  git rebase --continue")
+            sys.exit(1)
+
+    # Push to fork
+    print(f"Pushing to {fork_owner}/{fork_name}:{head_branch}...")
+    push = _rebase_run(
+        [
+            "git",
+            "push",
+            "--force-with-lease",
+            remote_name,
+            f"HEAD:{head_branch}",
+        ]
+    )
+    if push.returncode != 0:
+        print(f"Push failed: {push.stderr.strip()}")
+        sys.exit(3)
+
+    print(f"Successfully rebased PR #{pr_number}.")
+
+    # Find a branch to return to (not the temp branch we're about to delete)
+    candidates = _rebase_run(["git", "branch", "--format=%(refname:short)"])
+    for b in candidates.stdout.strip().splitlines():
+        if b and b != tmp_branch:
+            _rebase_run(["git", "checkout", b])
+            break
+
+    _rebase_run(["git", "branch", "-D", tmp_branch])
+    _rebase_run(["git", "remote", "remove", remote_name])
+
+
+def _rebase_abort(pr_ref):
+    """Abort in-progress rebase and clean up temp branch/remote."""
+    pr_info = _rebase_get_pr_info(pr_ref)
+    pr_number = pr_info["number"]
+    tmp_branch = f"_rebase-tmp-{pr_number}"
+    remote_name = f"_rebase-fork-{pr_number}"
+
+    current = _rebase_run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    on_tmp = current.stdout.strip() == tmp_branch
+
+    if on_tmp:
+        _rebase_run(["git", "rebase", "--abort"])
+
+    candidates = _rebase_run(["git", "branch", "--format=%(refname:short)"])
+    for b in candidates.stdout.strip().splitlines():
+        if b and b != tmp_branch:
+            _rebase_run(["git", "checkout", b])
+            break
+
+    _rebase_run(["git", "branch", "-D", tmp_branch])
+    _rebase_run(["git", "remote", "remove", remote_name])
+    print(f"Aborted rebase for PR #{pr_number}. Temporary branch and remote removed.")
+
+
+def cmd_rebase(args):
+    """Rebase a fork PR onto the latest base branch and push back."""
+    continue_pr = getattr(args, "rebase_continue", None)
+    abort_pr = getattr(args, "rebase_abort", None)
+
+    if continue_pr:
+        _rebase_push_and_cleanup(continue_pr)
+        return
+    if abort_pr:
+        _rebase_abort(abort_pr)
+        return
+
+    pr_ref = getattr(args, "pr", None)
+    if not pr_ref:
+        print("Usage: reasonsforge code rebase <pr-number-or-url>")
+        print("       reasonsforge code rebase --continue <pr>")
+        print("       reasonsforge code rebase --abort <pr>")
+        sys.exit(3)
+
+    pr_info = _rebase_get_pr_info(pr_ref)
     head_branch = pr_info["headRefName"]
     base_branch = pr_info["baseRefName"]
     can_modify = pr_info.get("maintainerCanModify", False)
@@ -4880,78 +4977,78 @@ def cmd_rebase(args):
         )
         sys.exit(2)
 
-    # Save current state
-    orig_ref = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    orig_ref = _rebase_run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
     orig_branch = orig_ref.stdout.strip() or "HEAD"
 
     remote_name = f"_rebase-fork-{pr_number}"
+    tmp_branch = f"_rebase-tmp-{pr_number}"
 
-    try:
-        # Add fork remote
-        existing = _run(["git", "remote", "get-url", remote_name])
-        if existing.returncode != 0:
-            _run(["git", "remote", "add", remote_name, fork_url])
-            print(f"Added temporary remote: {remote_name}")
+    # Add fork remote
+    existing = _rebase_run(["git", "remote", "get-url", remote_name])
+    if existing.returncode != 0:
+        _rebase_run(["git", "remote", "add", remote_name, fork_url])
+        print(f"Added temporary remote: {remote_name}")
 
-        # Fetch fork branch and base
-        print(f"Fetching {remote_name}/{head_branch} and origin/{base_branch}...")
-        fetch1 = _run(["git", "fetch", remote_name, head_branch])
-        if fetch1.returncode != 0:
-            print(f"Failed to fetch fork branch: {fetch1.stderr.strip()}")
-            sys.exit(3)
-        _run(["git", "fetch", "origin", base_branch])
+    # Fetch fork branch and base
+    print(f"Fetching {remote_name}/{head_branch} and origin/{base_branch}...")
+    fetch1 = _rebase_run(["git", "fetch", remote_name, head_branch])
+    if fetch1.returncode != 0:
+        print(f"Failed to fetch fork branch: {fetch1.stderr.strip()}")
+        sys.exit(3)
+    _rebase_run(["git", "fetch", "origin", base_branch])
 
-        # Create temporary branch for rebase
-        tmp_branch = f"_rebase-tmp-{pr_number}"
-        _run(["git", "branch", "-D", tmp_branch], check=False)
-        checkout = _run(
-            [
-                "git",
-                "checkout",
-                "-b",
-                tmp_branch,
-                f"{remote_name}/{head_branch}",
-            ]
-        )
-        if checkout.returncode != 0:
-            print(f"Failed to checkout: {checkout.stderr.strip()}")
-            sys.exit(3)
+    # Create temporary branch for rebase
+    _rebase_run(["git", "branch", "-D", tmp_branch])
+    checkout = _rebase_run(
+        [
+            "git",
+            "checkout",
+            "-b",
+            tmp_branch,
+            f"{remote_name}/{head_branch}",
+        ]
+    )
+    if checkout.returncode != 0:
+        print(f"Failed to checkout: {checkout.stderr.strip()}")
+        sys.exit(3)
 
-        # Rebase onto base
-        print(f"Rebasing onto origin/{base_branch}...")
-        rebase = _run(["git", "rebase", f"origin/{base_branch}"])
-        if rebase.returncode != 0:
-            print("Rebase conflict detected:")
-            # Show conflicting files
-            status = _run(["git", "diff", "--name-only", "--diff-filter=U"])
-            if status.stdout.strip():
-                for f in status.stdout.strip().splitlines():
-                    print(f"  CONFLICT: {f}")
-            else:
-                print(f"  {rebase.stderr.strip()}")
-            _run(["git", "rebase", "--abort"])
-            print("\nRebase aborted. No changes pushed.")
-            sys.exit(1)
+    # Rebase onto base
+    print(f"Rebasing onto origin/{base_branch}...")
+    rebase = _rebase_run(["git", "rebase", f"origin/{base_branch}"])
+    if rebase.returncode != 0:
+        print("Rebase conflict detected:")
+        status = _rebase_run(["git", "diff", "--name-only", "--diff-filter=U"])
+        if status.stdout.strip():
+            for f in status.stdout.strip().splitlines():
+                print(f"  CONFLICT: {f}")
+        else:
+            print(f"  {rebase.stderr.strip()}")
+        print(f"\nResolve conflicts in branch {tmp_branch}, then run:")
+        print("  git add <resolved-files>")
+        print("  git rebase --continue")
+        print(f"  reasonsforge code rebase --continue {pr_number}")
+        print("\nTo abort instead:")
+        print(f"  reasonsforge code rebase --abort {pr_number}")
+        sys.exit(1)
 
-        # Push back to fork
-        print(f"Pushing to {fork_owner}/{fork_name}:{head_branch}...")
-        push = _run(
-            [
-                "git",
-                "push",
-                "--force-with-lease",
-                remote_name,
-                f"HEAD:{head_branch}",
-            ]
-        )
-        if push.returncode != 0:
-            print(f"Push failed: {push.stderr.strip()}")
-            sys.exit(3)
+    # Push back to fork
+    print(f"Pushing to {fork_owner}/{fork_name}:{head_branch}...")
+    push = _rebase_run(
+        [
+            "git",
+            "push",
+            "--force-with-lease",
+            remote_name,
+            f"HEAD:{head_branch}",
+        ]
+    )
+    if push.returncode != 0:
+        print(f"Push failed: {push.stderr.strip()}")
+        sys.exit(3)
 
-        print(f"Successfully rebased PR #{pr_number} onto {base_branch}.")
+    print(f"Successfully rebased PR #{pr_number} onto {base_branch}.")
 
-    finally:
-        # Restore original branch
-        _run(["git", "checkout", orig_branch])
-        _run(["git", "branch", "-D", tmp_branch], check=False)
-        _run(["git", "remote", "remove", remote_name], check=False)
+    # Clean up
+    _rebase_run(["git", "checkout", orig_branch])
+    _rebase_run(["git", "branch", "-D", tmp_branch])
+    _rebase_run(["git", "remote", "remove", remote_name])
