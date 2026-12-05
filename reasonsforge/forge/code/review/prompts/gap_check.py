@@ -11,20 +11,20 @@ skip vague concerns or style preferences.
 
 ## Available Observation Tools
 
-| Tool | Purpose |
-|------|---------|
-| `function_body` | Full source of a function/method |
-| `find_callers` | Who calls a function, with calling context |
-| `find_usages` | Where a symbol is used |
-| `call_graph` | What a function calls |
-| `raises_analysis` | What exceptions a function raises |
-| `exception_hierarchy` | Exception MRO and subclasses |
-| `test_coverage` | Find tests for a file |
-| `related_test_files` | Find test files for a source file |
-| `class_hierarchy` | Base classes and __init__ signatures |
-| `file_imports` | Imports from a file |
-| `symbol_migration` | Check if a rename is complete |
-| `reasons_search` | Search beliefs in reasons.db |
+| Tool | Required params | Optional params | Purpose |
+|------|----------------|-----------------|---------|
+| `function_body` | `file_path` | `function_name`, `line_hint` | Full source of a function/method |
+| `find_callers` | `symbol` | | Who calls a function, with calling context |
+| `find_usages` | `symbol` | | Where a symbol is used |
+| `call_graph` | `file_path`, `function_name` | | What a function calls |
+| `raises_analysis` | `file_path`, `function_name` | | What exceptions a function raises |
+| `exception_hierarchy` | `class_name` | | Exception MRO and subclasses |
+| `test_coverage` | `file_path` | | Find tests for a file |
+| `related_test_files` | `file_path` | | Find test files for a source file |
+| `class_hierarchy` | `class_name`, `file_path` | | Base classes and __init__ signatures |
+| `file_imports` | `file_path` | | Imports from a file |
+| `symbol_migration` | `old_name` | `new_name` | Check if a rename is complete |
+| `reasons_search` | `query` | | Search beliefs in reasons.db |
 
 ## Output Format
 
@@ -32,8 +32,8 @@ Output a JSON array of observation requests. If no limitations are actionable, o
 
 ```json
 [
-  {{"name": "descriptive_name", "tool": "tool_name", "params": {{"param": "value"}}}},
-  ...
+  {{"name": "full_format_json", "tool": "function_body", "params": {{"file_path": "src/formatter.py", "function_name": "_format_json"}}}},
+  {{"name": "who_calls_validate", "tool": "find_callers", "params": {{"symbol": "validate"}}}}
 ]
 ```
 """
