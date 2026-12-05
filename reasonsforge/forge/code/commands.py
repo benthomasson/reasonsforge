@@ -4967,7 +4967,12 @@ def cmd_rebase(args):
         print(f"Could not determine fork repository for PR #{pr_number}")
         sys.exit(3)
 
-    fork_url = f"https://github.com/{fork_owner}/{fork_name}.git"
+    # Match the protocol of the origin remote (SSH vs HTTPS)
+    origin_url = _rebase_run(["git", "config", "--get", "remote.origin.url"]).stdout.strip()
+    if origin_url.startswith("git@"):
+        fork_url = f"git@github.com:{fork_owner}/{fork_name}.git"
+    else:
+        fork_url = f"https://github.com/{fork_owner}/{fork_name}.git"
     print(f"PR #{pr_number}: {fork_owner}/{fork_name}:{head_branch} -> {base_branch}")
 
     if not can_modify:
