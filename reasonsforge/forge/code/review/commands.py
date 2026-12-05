@@ -621,8 +621,12 @@ def cmd_review(args) -> None:
 
     # Docstring verification pass
     docstring_findings = []
-    if fn_context:
-        docstring_prompt = build_docstring_check_prompt(list(fn_context.values()))
+    if fn_context or changed_files:
+        docstring_prompt = build_docstring_check_prompt(
+            list(fn_context.values()),
+            changed_files=changed_files,
+            repo_path=repo,
+        )
         if docstring_prompt:
             print("\n=== Docstring verification ===", file=sys.stderr)
             with open(os.path.join(output_dir, "docstring-check-prompt.txt"), "w") as f:
