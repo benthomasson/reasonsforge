@@ -556,7 +556,7 @@ def cmd_review(args) -> None:
             f"\n=== Gap check ({len(limitations_parts)} model(s) reported limitations) ===",
             file=sys.stderr,
         )
-        gap_prompt = build_gap_check_prompt(combined)
+        gap_prompt = build_gap_check_prompt(combined, changed_files=changed_files)
         with open(os.path.join(output_dir, "gap-check-prompt.txt"), "w") as f:
             f.write(gap_prompt)
 

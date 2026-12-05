@@ -4,10 +4,15 @@ GAP_CHECK_PROMPT = """A code reviewer just completed a review and reported these
 
 {limitations}
 
+## Files Changed in This Diff
+
+{changed_files}
+
 The reviewer had access to the diff but could not verify certain details.
 Your job: convert unresolved limitations into observation requests that would
 fill the gaps. Only request observations for limitations that are actionable —
-skip vague concerns or style preferences.
+skip vague concerns or style preferences. Use the file paths listed above —
+do not guess file paths.
 
 ## Available Observation Tools
 
@@ -39,5 +44,11 @@ Output a JSON array of observation requests. If no limitations are actionable, o
 """
 
 
-def build_gap_check_prompt(limitations: str) -> str:
-    return GAP_CHECK_PROMPT.format(limitations=limitations)
+def build_gap_check_prompt(
+    limitations: str, changed_files: list[str] | None = None
+) -> str:
+    if changed_files:
+        files_section = "\n".join(f"- {f}" for f in changed_files)
+    else:
+        files_section = "(not available)"
+    return GAP_CHECK_PROMPT.format(limitations=limitations, changed_files=files_section)
