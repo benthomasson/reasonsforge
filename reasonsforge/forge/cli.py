@@ -682,6 +682,13 @@ def register_forge_type_commands(parent_subparsers):
         help="Show what would be renamed without changing anything",
     )
 
+    # code rebase
+    cs = code_sub.add_parser(
+        "rebase",
+        help="Rebase a PR branch onto its base branch",
+    )
+    cs.add_argument("pr", help="PR number or URL")
+
     # product — product data from issue trackers
     p = parent_subparsers.add_parser(
         "product", help="Analyze product data from issue trackers"
@@ -1447,6 +1454,7 @@ def _cmd_code(args):
         cmd_verify_fix as _code_verify_fix,
         cmd_walk_commits as _code_walk,
         cmd_fix_filenames as _code_fix_filenames,
+        cmd_rebase as _code_rebase,
     )
     from .code.pipeline import (
         cmd_analyze,
@@ -1479,6 +1487,7 @@ def _cmd_code(args):
         "refine": cmd_refine,
         "explore-propose-accept": cmd_explore_propose_accept,
         "fix-filenames": _code_fix_filenames,
+        "rebase": _code_rebase,
     }
 
     try:
