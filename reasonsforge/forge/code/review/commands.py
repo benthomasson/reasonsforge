@@ -15,7 +15,12 @@ from ..git_utils import extract_changed_files, get_diff
 from . import Verdict
 from .aggregator import aggregate_reviews
 from .beliefs import filter_beliefs
-from .prompts import build_gap_check_prompt, build_observe_prompt, build_review_prompt
+from .prompts import (
+    build_docstring_check_prompt,
+    build_gap_check_prompt,
+    build_observe_prompt,
+    build_review_prompt,
+)
 from .report import format_aggregate_review, format_summary
 from .reviewer import (
     format_preflight_error,
@@ -313,6 +318,7 @@ def cmd_review(args) -> None:
             with open(os.path.join(output_dir, "00-auto-coverage.json"), "w") as f:
                 json.dump(all_observations, f, indent=2, default=str)
 
+    fn_context = {}
     if repo != ".":
         from .observations import gather_function_context
 
@@ -613,12 +619,62 @@ def cmd_review(args) -> None:
         else:
             print("Gap check: no actionable limitations found.", file=sys.stderr)
 
+    # Docstring verification pass
+    docstring_findings = []
+    if fn_context:
+        docstring_prompt = build_docstring_check_prompt(list(fn_context.values()))
+        if docstring_prompt:
+            print("\n=== Docstring verification ===", file=sys.stderr)
+            with open(os.path.join(output_dir, "docstring-check-prompt.txt"), "w") as f:
+                f.write(docstring_prompt)
+
+            ds_response = asyncio.run(run_model(observe_model, docstring_prompt))
+            with open(
+                os.path.join(output_dir, "docstring-check-response.txt"), "w"
+            ) as f:
+                f.write(ds_response)
+
+            try:
+                import re as _re
+
+                match = _re.search(r"\[.*\]", ds_response, _re.DOTALL)
+                if match:
+                    findings = json.loads(match.group())
+                    if isinstance(findings, list):
+                        docstring_findings = [
+                            f
+                            for f in findings
+                            if isinstance(f, dict) and f.get("verdict", "OK") != "OK"
+                        ]
+            except (json.JSONDecodeError, ValueError):
+                pass
+
+            if docstring_findings:
+                print(
+                    f"Found {len(docstring_findings)} docstring issue(s)",
+                    file=sys.stderr,
+                )
+                with open(
+                    os.path.join(output_dir, "docstring-findings.json"), "w"
+                ) as f:
+                    json.dump(docstring_findings, f, indent=2)
+            else:
+                print("All docstrings accurate.", file=sys.stderr)
+
     result = aggregate_reviews(diff_ref, reviews, spec)
 
     if output == "full":
         report = format_aggregate_review(result)
     else:
         report = format_summary(result)
+
+    if docstring_findings:
+        report += "\n\n## Docstring Issues\n\n"
+        for finding in docstring_findings:
+            verdict = finding.get("verdict", "UNKNOWN")
+            func = finding.get("function", "unknown")
+            detail = finding.get("detail", "")
+            report += f"- **{verdict}** `{func}`: {detail}\n"
 
     report_path = os.path.join(output_dir, "report.md")
     with open(report_path, "w", encoding="utf-8") as f:
