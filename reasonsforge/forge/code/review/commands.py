@@ -21,6 +21,7 @@ from .prompts import (
     build_gap_check_prompt,
     build_observe_prompt,
     build_review_prompt,
+    build_security_scan_prompt,
 )
 from .report import format_aggregate_review, format_summary
 from .reviewer import (
@@ -448,6 +449,93 @@ def cmd_review(args) -> None:
                 json.dump(test_results, f, indent=2, default=str)
         else:
             print(f"Tests skipped: {test_results['output']}", file=sys.stderr)
+
+    # Security gate — scan for malicious code and prompt injection before review
+    pr_metadata = None
+    if pr:
+        try:
+            import subprocess as _sp
+
+            _repo, _pr_num = _parse_ref(pr)
+            meta_cmd = [
+                "gh",
+                "pr",
+                "view",
+                str(_pr_num),
+                "--json",
+                "title,body,commits",
+            ]
+            if _repo:
+                meta_cmd.extend(["--repo", _repo])
+            meta_result = _sp.run(meta_cmd, capture_output=True, text=True)
+            if meta_result.returncode == 0:
+                meta_data = json.loads(meta_result.stdout)
+                parts = [f"Title: {meta_data.get('title', '')}"]
+                body = meta_data.get("body", "")
+                if body:
+                    parts.append(f"Description:\n{body}")
+                commits = meta_data.get("commits", [])
+                if commits:
+                    msgs = [c.get("messageHeadline", "") for c in commits[:20]]
+                    parts.append(
+                        "Commit messages:\n" + "\n".join(f"- {m}" for m in msgs)
+                    )
+                pr_metadata = "\n\n".join(parts)
+        except Exception:
+            pass
+
+    print("\n=== Security gate ===", file=sys.stderr)
+    security_prompt = build_security_scan_prompt(diff_content, pr_metadata)
+    with open(os.path.join(output_dir, "security-scan-prompt.txt"), "w") as f:
+        f.write(security_prompt)
+
+    security_response = asyncio.run(run_model(observe_model, security_prompt))
+    with open(os.path.join(output_dir, "security-scan-response.txt"), "w") as f:
+        f.write(security_response)
+
+    security_passed = True
+    security_findings = []
+    try:
+        import re as _re
+
+        match = _re.search(r"\{.*\}", security_response, _re.DOTALL)
+        if match:
+            scan_result = json.loads(match.group())
+            security_passed = scan_result.get("safe", True)
+            security_findings = scan_result.get("findings", [])
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    with open(os.path.join(output_dir, "security-scan.json"), "w") as f:
+        json.dump(
+            {"safe": security_passed, "findings": security_findings},
+            f,
+            indent=2,
+        )
+
+    if not security_passed:
+        print(
+            f"SECURITY GATE FAILED — {len(security_findings)} finding(s):",
+            file=sys.stderr,
+        )
+        for finding in security_findings:
+            sev = finding.get("severity", "UNKNOWN")
+            cat = finding.get("category", "unknown")
+            desc = finding.get("description", "")
+            fpath = finding.get("file", "")
+            line = finding.get("line", "")
+            loc = f" ({fpath}:{line})" if fpath else ""
+            print(f"  [{sev}] {cat}{loc}: {desc}", file=sys.stderr)
+        print(
+            "\nReview blocked. A human should review this PR before proceeding.",
+            file=sys.stderr,
+        )
+        print(
+            f"Security scan saved to {output_dir}/security-scan.json", file=sys.stderr
+        )
+        sys.exit(3)
+
+    print("Security gate passed.", file=sys.stderr)
 
     reviews = None
     for iteration in range(1, max_iterations + 1):
