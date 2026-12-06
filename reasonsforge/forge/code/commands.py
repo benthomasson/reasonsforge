@@ -4968,7 +4968,9 @@ def cmd_rebase(args):
         sys.exit(3)
 
     # Match the protocol of the origin remote (SSH vs HTTPS)
-    origin_url = _rebase_run(["git", "config", "--get", "remote.origin.url"]).stdout.strip()
+    origin_url = _rebase_run(
+        ["git", "config", "--get", "remote.origin.url"]
+    ).stdout.strip()
     if origin_url.startswith("git@"):
         fork_url = f"git@github.com:{fork_owner}/{fork_name}.git"
     else:
@@ -5057,3 +5059,110 @@ def cmd_rebase(args):
     _rebase_run(["git", "checkout", orig_branch])
     _rebase_run(["git", "branch", "-D", tmp_branch])
     _rebase_run(["git", "remote", "remove", remote_name])
+
+
+def cmd_beliefs(args):
+    """Surface relevant beliefs for a PR or branch diff."""
+    pr = getattr(args, "pr", None)
+    branch = getattr(args, "branch", None)
+    base = getattr(args, "base", "main")
+    repo = getattr(args, "repo", ".")
+    reasons_db = getattr(args, "reasons_db", None)
+    fmt = getattr(args, "format", "markdown")
+    output_file = getattr(args, "output", None)
+    comment = getattr(args, "comment", False)
+
+    if not pr and not branch:
+        print("Usage: reasonsforge code beliefs <pr-number-or-branch>", file=sys.stderr)
+        print(
+            "       reasonsforge code beliefs --branch <branch> [--base <base>]",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import (
+        extract_changed_files,
+        fetch_pr_locally,
+        get_pr_diff,
+        post_pr_comment,
+    )
+    from .review.reasons import (
+        find_reasons_db,
+        format_beliefs_for_prompt,
+        query_beliefs_for_files,
+        query_gated_beliefs,
+    )
+
+    abs_repo = os.path.abspath(repo)
+    resolved_db = find_reasons_db(abs_repo, reasons_db)
+    if not resolved_db:
+        print("No reasons.db found. Use --db to specify one.", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        if pr and repo != ".":
+            head_branch, base_branch, diff_ref = fetch_pr_locally(pr, repo)
+            diff_content = get_diff(head_branch, base_branch, cwd=repo)
+        elif pr:
+            diff_content, diff_ref, _ = get_pr_diff(pr)
+        else:
+            diff_ref = branch
+            diff_content = get_diff(branch, base, cwd=repo)
+    except (RuntimeError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if not diff_content.strip():
+        print("No changes found.", file=sys.stderr)
+        sys.exit(0)
+
+    changed_files = extract_changed_files(diff_content)
+    if not changed_files:
+        print("No changed files detected.", file=sys.stderr)
+        sys.exit(0)
+
+    belief_result = query_beliefs_for_files(changed_files, resolved_db)
+    gated_result = query_gated_beliefs(changed_files, resolved_db)
+    matched = belief_result["beliefs"]
+    gated = gated_result["gated"]
+
+    if not matched and not gated:
+        print("No relevant beliefs found.", file=sys.stderr)
+        sys.exit(0)
+
+    in_count = sum(1 for b in matched if b["truth_value"] == "IN")
+    out_count = sum(1 for b in matched if b["truth_value"] == "OUT")
+    print(
+        f"Found {len(matched)} beliefs ({in_count} IN, {out_count} OUT)"
+        + (f", {len(gated)} gated" if gated else ""),
+        file=sys.stderr,
+    )
+
+    if fmt == "json":
+        content = json.dumps(
+            {"beliefs": matched, "gated": gated, "changed_files": changed_files},
+            indent=2,
+            default=str,
+        )
+    else:
+        header = f"## Relevant Beliefs for {diff_ref}\n\n"
+        content = header + format_beliefs_for_prompt(matched, gated)
+        symbols = set()
+        for f in changed_files:
+            stem = Path(f).stem
+            if stem not in {"__init__", "conftest", "setup", "config"}:
+                symbols.add(stem)
+        content += f"\n*{len(matched)} beliefs from {len(changed_files)} changed files. Searched: {', '.join(sorted(symbols)[:10])}*\n"
+
+    if output_file:
+        Path(output_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_file).write_text(content)
+        print(f"Written to {output_file}", file=sys.stderr)
+    elif comment:
+        if not pr:
+            print("Error: --comment requires a PR number", file=sys.stderr)
+            sys.exit(1)
+        post_pr_comment(pr, content)
+        print(f"Posted beliefs comment on {diff_ref}", file=sys.stderr)
+    else:
+        print(content)

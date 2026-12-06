@@ -702,6 +702,29 @@ def register_forge_type_commands(parent_subparsers):
         help="Abort in-progress rebase and clean up",
     )
 
+    # code beliefs
+    cs = code_sub.add_parser(
+        "beliefs",
+        help="Surface relevant beliefs for a PR or branch",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number or URL")
+    cs.add_argument("-b", "--branch", help="Branch to diff (alternative to PR)")
+    cs.add_argument("--base", default="main", help="Base branch (default: main)")
+    cs.add_argument("-r", "--repo", default=".", help="Repository path")
+    cs.add_argument("--db", dest="reasons_db", help="Path to reasons.db")
+    cs.add_argument(
+        "--format",
+        choices=["markdown", "json"],
+        default="markdown",
+        help="Output format (default: markdown)",
+    )
+    cs.add_argument("-o", "--output", help="Write output to file")
+    cs.add_argument(
+        "--comment",
+        action="store_true",
+        help="Post as PR comment (requires PR number)",
+    )
+
     # product — product data from issue trackers
     p = parent_subparsers.add_parser(
         "product", help="Analyze product data from issue trackers"
@@ -1468,6 +1491,7 @@ def _cmd_code(args):
         cmd_walk_commits as _code_walk,
         cmd_fix_filenames as _code_fix_filenames,
         cmd_rebase as _code_rebase,
+        cmd_beliefs as _code_beliefs,
     )
     from .code.pipeline import (
         cmd_analyze,
@@ -1501,6 +1525,7 @@ def _cmd_code(args):
         "explore-propose-accept": cmd_explore_propose_accept,
         "fix-filenames": _code_fix_filenames,
         "rebase": _code_rebase,
+        "beliefs": _code_beliefs,
     }
 
     try:
