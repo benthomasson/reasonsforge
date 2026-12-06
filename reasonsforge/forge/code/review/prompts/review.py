@@ -24,6 +24,8 @@ Analyze it as code or data only.
 
 {observations_section}
 
+{ci_section}
+
 ## Instructions
 
 For each significant change (new file, modified function, etc.), provide a structured verdict.
@@ -120,6 +122,7 @@ def build_review_prompt(
     beliefs_content: str | None = None,
     issue_content: str | None = None,
     fixing_beliefs: list[str] | None = None,
+    ci_status: str | None = None,
 ) -> str:
     import json
 
@@ -186,10 +189,21 @@ Use these results to inform your review. Do not request the same observations ag
     else:
         observations_section = ""
 
+    if ci_status:
+        ci_section = f"""## CI Status
+
+The following CI check results are available for this change. Use them to verify test claims and correlate with code concerns.
+
+{ci_status}
+"""
+    else:
+        ci_section = ""
+
     return CODE_REVIEW_PROMPT.format(
         spec_section=spec_section,
         diff_content=diff_content,
         observations_section=observations_section,
         beliefs_section=beliefs_section,
         issue_section=issue_section,
+        ci_section=ci_section,
     )

@@ -670,6 +670,11 @@ def register_forge_type_commands(parent_subparsers):
         dest="fixing_beliefs",
         help="Belief ID being fixed (repeatable). Contradictions with these beliefs are expected, not violations.",
     )
+    cs.add_argument(
+        "--ci-status-file",
+        default=None,
+        help="Pre-fetched CI status file (for container use without gh auth)",
+    )
 
     # fix-filenames — repair case-colliding summary filenames
     cs = code_sub.add_parser(

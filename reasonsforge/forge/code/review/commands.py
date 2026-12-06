@@ -143,6 +143,91 @@ def post_pr_comment(pr_ref: str, body: str) -> None:
         raise RuntimeError(f"gh pr comment failed: {result.stderr.strip()}")
 
 
+def _fetch_ci_status(pr_ref: str) -> str | None:
+    """Fetch CI check status and test summary for a PR via gh CLI."""
+    import subprocess as _sp
+
+    repo, pr_number = _parse_ref(pr_ref)
+
+    # Get check runs
+    checks_cmd = ["gh", "pr", "checks", str(pr_number), "--json", "name,state,elapsed"]
+    if repo:
+        checks_cmd.extend(["--repo", repo])
+    result = _sp.run(checks_cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+
+    try:
+        checks = json.loads(result.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+    if not checks:
+        return None
+
+    lines = ["| Job | Status | Duration |", "|-----|--------|----------|"]
+    for check in checks:
+        name = check.get("name", "unknown")
+        state = check.get("state", "unknown").lower()
+        elapsed = check.get("elapsed", "")
+        if isinstance(elapsed, (int, float)):
+            elapsed = f"{elapsed:.0f}s"
+        lines.append(f"| {name} | {state} | {elapsed} |")
+
+    # Try to get test summary from the latest completed run
+    test_summary = None
+    view_cmd = [
+        "gh",
+        "pr",
+        "view",
+        str(pr_number),
+        "--json",
+        "statusCheckRollup",
+    ]
+    if repo:
+        view_cmd.extend(["--repo", repo])
+    view_result = _sp.run(view_cmd, capture_output=True, text=True)
+    if view_result.returncode == 0:
+        try:
+            view_data = json.loads(view_result.stdout)
+            rollup = view_data.get("statusCheckRollup", [])
+            for check_node in rollup:
+                detail_url = check_node.get("detailsUrl", "")
+                if "/actions/runs/" in detail_url:
+                    run_id = detail_url.rstrip("/").split("/")[-1]
+                    if run_id.startswith("attempts"):
+                        run_id = detail_url.rstrip("/").split("/")[-3]
+                    if run_id.isdigit():
+                        log_cmd = ["gh", "run", "view", run_id, "--log"]
+                        if repo:
+                            log_cmd.extend(["--repo", repo])
+                        log_result = _sp.run(
+                            log_cmd, capture_output=True, text=True, timeout=30
+                        )
+                        if log_result.returncode == 0:
+                            for log_line in reversed(log_result.stdout.splitlines()):
+                                if "passed" in log_line and (
+                                    "failed" in log_line
+                                    or "skipped" in log_line
+                                    or "error" in log_line
+                                    or " in " in log_line
+                                ):
+                                    test_summary = log_line.strip()
+                                    # Strip gh log prefix (job\tstep\t)
+                                    parts = test_summary.split("\t")
+                                    if len(parts) >= 3:
+                                        test_summary = parts[-1].strip()
+                                    break
+                        break
+        except Exception:
+            pass
+
+    result_text = "\n".join(lines)
+    if test_summary:
+        result_text += f"\n\n**Test Summary:** {test_summary}"
+    return result_text
+
+
 async def _gather_coverage_lookups(source_files, repo_path):
     from .observations import coverage_map_tests
 
@@ -178,6 +263,7 @@ def cmd_review(args) -> None:
     use_coverage_map = getattr(args, "coverage_map", False)
     reasons_db = getattr(args, "reasons_db", None)
     fixing_beliefs = getattr(args, "fixing_beliefs", None) or []
+    ci_status_file = getattr(args, "ci_status_file", None)
 
     if fixing_beliefs:
         print(
@@ -257,6 +343,17 @@ def cmd_review(args) -> None:
             print(f"Loaded issue from {issue}", file=sys.stderr)
         else:
             print(f"Warning: Could not read issue file: {issue}", file=sys.stderr)
+
+    # CI status: use pre-fetched file if available, otherwise fetch via gh
+    ci_status = None
+    if ci_status_file:
+        ci_status = read_file_content(ci_status_file)
+        if ci_status:
+            print(f"Loaded CI status from {ci_status_file}", file=sys.stderr)
+    if not ci_status and pr:
+        ci_status = _fetch_ci_status(pr)
+        if ci_status:
+            print("Fetched CI check status.", file=sys.stderr)
 
     observe_model = models[0]
     all_observations: dict = {}
@@ -591,6 +688,7 @@ def cmd_review(args) -> None:
             beliefs_content=beliefs_content,
             issue_content=issue_content,
             fixing_beliefs=fixing_beliefs,
+            ci_status=ci_status,
         )
         with open(
             os.path.join(output_dir, f"{iter_prefix}-review-prompt.txt"), "w"
@@ -684,6 +782,7 @@ def cmd_review(args) -> None:
                     beliefs_content=beliefs_content,
                     issue_content=issue_content,
                     fixing_beliefs=fixing_beliefs,
+                    ci_status=ci_status,
                 )
                 reviews = asyncio.run(
                     review_with_models(
