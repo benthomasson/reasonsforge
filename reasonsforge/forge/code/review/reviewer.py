@@ -256,14 +256,21 @@ async def review_with_model(
             review.observations = observations
         return review
     except Exception as e:
+        import subprocess as _sp
+
+        is_timeout = isinstance(
+            e, (TimeoutError, asyncio.TimeoutError, _sp.TimeoutExpired)
+        )
+        verdict = Verdict.ERROR if is_timeout else Verdict.BLOCK
+        label = "Model timed out" if is_timeout else "Model invocation failed"
         return ModelReview(
             model=model,
-            gate=Verdict.BLOCK,
+            gate=verdict,
             changes=[
                 ChangeVerdict(
                     change_id="ERROR",
-                    verdict=Verdict.BLOCK,
-                    reasoning=f"Model invocation failed: {e}",
+                    verdict=verdict,
+                    reasoning=f"{label}: {e}",
                 )
             ],
             raw_response=str(e),

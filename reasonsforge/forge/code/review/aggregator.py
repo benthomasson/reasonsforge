@@ -41,6 +41,8 @@ def compute_gate(reviews: list[ModelReview]) -> Verdict:
     if not reviews:
         return Verdict.CONCERN
     gates = [r.gate for r in reviews]
+    if Verdict.ERROR in gates:
+        return Verdict.ERROR
     if Verdict.BLOCK in gates:
         return Verdict.BLOCK
     elif Verdict.CONCERN in gates:

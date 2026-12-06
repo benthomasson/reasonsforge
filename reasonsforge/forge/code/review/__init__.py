@@ -12,6 +12,7 @@ class Verdict(Enum):
     PASS = "PASS"
     CONCERN = "CONCERN"
     BLOCK = "BLOCK"
+    ERROR = "ERROR"
 
 
 class Correctness(Enum):

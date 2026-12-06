@@ -8,6 +8,8 @@ def format_verdict_badge(verdict: Verdict) -> str:
         return "[PASS]"
     elif verdict == Verdict.CONCERN:
         return "[CONCERN]"
+    elif verdict == Verdict.ERROR:
+        return "[ERROR]"
     return "[BLOCK]"
 
 
@@ -93,14 +95,19 @@ def format_summary(review: AggregateReview) -> str:
         low = sum(1 for d in review.disagreements if d["severity"] == "LOW")
         lines.append(f"Disagreements: {high} high, {med} medium, {low} low")
 
-    blocks = concerns = passes = 0
+    blocks = concerns = passes = errors = 0
     for mr in review.reviews:
         for change in mr.changes:
-            if change.verdict == Verdict.BLOCK:
+            if change.verdict == Verdict.ERROR:
+                errors += 1
+            elif change.verdict == Verdict.BLOCK:
                 blocks += 1
             elif change.verdict == Verdict.CONCERN:
                 concerns += 1
             else:
                 passes += 1
-    lines.append(f"Verdicts: {passes} pass, {concerns} concern, {blocks} block")
+    verdict_parts = [f"{passes} pass", f"{concerns} concern", f"{blocks} block"]
+    if errors:
+        verdict_parts.append(f"{errors} error")
+    lines.append(f"Verdicts: {', '.join(verdict_parts)}")
     return "\n".join(lines)

@@ -940,5 +940,10 @@ def cmd_review(args) -> None:
         except RuntimeError as e:
             print(f"Error posting comment: {e}", file=sys.stderr)
 
-    gate_code = {Verdict.PASS: 0, Verdict.CONCERN: 1, Verdict.BLOCK: 2}
+    gate_code = {
+        Verdict.PASS: 0,
+        Verdict.CONCERN: 1,
+        Verdict.BLOCK: 2,
+        Verdict.ERROR: 4,
+    }
     sys.exit(gate_code.get(result.gate, 1))
