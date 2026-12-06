@@ -16,6 +16,7 @@ from . import Verdict
 from .aggregator import aggregate_reviews
 from .beliefs import filter_beliefs
 from .prompts import (
+    build_belief_impact_prompt,
     build_docstring_check_prompt,
     build_gap_check_prompt,
     build_observe_prompt,
@@ -665,6 +666,45 @@ def cmd_review(args) -> None:
             else:
                 print("All docstrings accurate.", file=sys.stderr)
 
+    # Belief impact phase
+    belief_impacts = []
+    if beliefs_content and diff_content:
+        impact_prompt = build_belief_impact_prompt(diff_content, beliefs_content)
+        if impact_prompt:
+            print("\n=== Belief impact analysis ===", file=sys.stderr)
+            with open(os.path.join(output_dir, "belief-impact-prompt.txt"), "w") as f:
+                f.write(impact_prompt)
+
+            impact_response = asyncio.run(run_model(observe_model, impact_prompt))
+            with open(os.path.join(output_dir, "belief-impact-response.txt"), "w") as f:
+                f.write(impact_response)
+
+            try:
+                import re as _re
+
+                match = _re.search(r"\[.*\]", impact_response, _re.DOTALL)
+                if match:
+                    impacts = json.loads(match.group())
+                    if isinstance(impacts, list):
+                        belief_impacts = [
+                            i
+                            for i in impacts
+                            if isinstance(i, dict)
+                            and i.get("verdict") in ("RETRACT", "UPDATE", "NEW")
+                        ]
+            except (json.JSONDecodeError, ValueError):
+                pass
+
+            if belief_impacts:
+                print(
+                    f"Found {len(belief_impacts)} belief impact(s)",
+                    file=sys.stderr,
+                )
+                with open(os.path.join(output_dir, "belief-impact.json"), "w") as f:
+                    json.dump(belief_impacts, f, indent=2)
+            else:
+                print("No beliefs affected by this change.", file=sys.stderr)
+
     result = aggregate_reviews(diff_ref, reviews, spec)
 
     if output == "full":
@@ -679,6 +719,19 @@ def cmd_review(args) -> None:
             func = finding.get("function", "unknown")
             detail = finding.get("detail", "")
             report += f"- **{verdict}** `{func}`: {detail}\n"
+
+    if belief_impacts:
+        report += "\n\n## Belief Impact\n\n"
+        report += "The following beliefs are affected by this change:\n\n"
+        for impact in belief_impacts:
+            v = impact.get("verdict", "UNKNOWN")
+            bid = impact.get("id") or impact.get("suggested_id", "new")
+            reason = impact.get("reason", "")
+            report += f"- **{v}** `{bid}`: {reason}\n"
+            if v == "UPDATE" and impact.get("suggested_text"):
+                report += f"  - Suggested: {impact['suggested_text']}\n"
+            if v == "NEW" and impact.get("suggested_text"):
+                report += f"  - Text: {impact['suggested_text']}\n"
 
     report_path = os.path.join(output_dir, "report.md")
     with open(report_path, "w", encoding="utf-8") as f:
