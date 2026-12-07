@@ -210,9 +210,20 @@ def register_forge_type_commands(parent_subparsers):
 
     # code verify-fix
     cs = code_sub.add_parser(
-        "verify-fix", help="Verify a fix addresses a blocker belief and retract it"
+        "verify-fix",
+        help="Verify a fix addresses a blocker belief or GitHub issue",
     )
-    cs.add_argument("belief_id", help="Belief ID to verify was fixed")
+    cs.add_argument(
+        "belief_id",
+        nargs="?",
+        default=None,
+        help="Belief ID to verify was fixed (omit when using --issue)",
+    )
+    cs.add_argument(
+        "--issue",
+        default=None,
+        help="GitHub issue number or URL to verify was fixed",
+    )
     fix_source = cs.add_mutually_exclusive_group(required=True)
     fix_source.add_argument(
         "--pr", default=None, help="PR number or URL (requires gh CLI)"
@@ -230,6 +241,11 @@ def register_forge_type_commands(parent_subparsers):
         default=None,
         dest="output_json",
         help="Write structured JSON result (verdict, reason, gap_description, affected_files) to this file",
+    )
+    cs.add_argument(
+        "--comment",
+        action="store_true",
+        help="Post verdict as a comment on the GitHub issue (--issue mode only)",
     )
 
     # code research

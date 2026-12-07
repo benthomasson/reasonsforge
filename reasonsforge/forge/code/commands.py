@@ -3090,8 +3090,60 @@ def cmd_verify(args):
         print("Network updated.", file=sys.stderr)
 
 
+def _fetch_issue_context(issue_ref: str, repo: str = ".") -> tuple[str, str]:
+    """Fetch a GitHub issue's title, body, and comments as problem text.
+
+    Returns (issue_id, problem_text).
+    """
+    issue_num = issue_ref.lstrip("#")
+    if "/" in issue_num:
+        parts = issue_num.rsplit("/", 1)
+        repo_flag = parts[0].replace("https://github.com/", "").rstrip("/issues")
+        issue_num = parts[1]
+    else:
+        repo_flag = None
+
+    view_cmd = [
+        "gh",
+        "issue",
+        "view",
+        issue_num,
+        "--json",
+        "title,body,comments,labels,state",
+    ]
+    if repo_flag:
+        view_cmd.extend(["--repo", repo_flag])
+    result = subprocess.run(view_cmd, capture_output=True, text=True, cwd=repo)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Failed to fetch issue {issue_ref}: {result.stderr.strip()}"
+        )
+
+    data = json.loads(result.stdout)
+    title = data.get("title", "")
+    body = data.get("body", "")
+    labels = [lb.get("name", "") for lb in data.get("labels", [])]
+    comments = data.get("comments", [])
+
+    parts = [f"# {title}"]
+    if labels:
+        parts.append(f"Labels: {', '.join(labels)}")
+    if body:
+        parts.append(f"\n{body}")
+    if comments:
+        parts.append(f"\n## Comments ({len(comments)})")
+        for c in comments[:10]:
+            author = c.get("author", {}).get("login", "unknown")
+            c_body = c.get("body", "")
+            parts.append(f"\n**{author}:**\n{c_body}")
+
+    issue_id = f"issue-{issue_num}"
+    problem_text = "\n".join(parts)
+    return issue_id, problem_text
+
+
 def cmd_verify_fix(args):
-    """Verify that a fix addresses a blocker belief, then retract it."""
+    """Verify that a fix addresses a blocker belief or issue, then retract it."""
     from ..caffeinate import hold as _caffeinate
     from ..llm import check_model_available, invoke
 
@@ -3105,32 +3157,53 @@ def cmd_verify_fix(args):
     db_path = _get_db_path(args)
     dry_run = getattr(args, "dry_run", False)
 
-    belief_id = args.belief_id
+    belief_id = getattr(args, "belief_id", None)
+    issue_ref = getattr(args, "issue", None)
     pr_ref = getattr(args, "pr", None)
     commit_ref = getattr(args, "commit", None)
+    comment_on_issue = getattr(args, "comment", False)
+
+    if not belief_id and not issue_ref:
+        print(
+            "Error: provide a belief_id or --issue <number>",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     if not check_model_available(model):
         print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
         sys.exit(1)
 
-    try:
-        from reasonsforge.api import export_network, retract_node, set_metadata
+    is_issue_mode = bool(issue_ref)
 
-        network = export_network(db_path=db_path)
-        nodes = network.get("nodes", {})
-    except Exception as e:
-        print(f"Error loading belief network: {e}", file=sys.stderr)
-        sys.exit(1)
+    if is_issue_mode:
+        try:
+            belief_id, belief_text = _fetch_issue_context(issue_ref, abs_repo)
+        except RuntimeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Issue: #{issue_ref}", file=sys.stderr)
+        title_line = belief_text.split("\n", 1)[0]
+        print(f"  {title_line}", file=sys.stderr)
+    else:
+        try:
+            from reasonsforge.api import export_network
 
-    node = nodes.get(belief_id)
-    if not node:
-        print(f"Belief not found: {belief_id}", file=sys.stderr)
-        sys.exit(1)
+            network = export_network(db_path=db_path)
+            nodes = network.get("nodes", {})
+        except Exception as e:
+            print(f"Error loading belief network: {e}", file=sys.stderr)
+            sys.exit(1)
 
-    belief_text = node.get("text", "")
-    truth_value = node.get("truth_value", "?")
-    print(f"Belief: {belief_id} [{truth_value}]", file=sys.stderr)
-    print(f"  {belief_text}", file=sys.stderr)
+        node = nodes.get(belief_id)
+        if not node:
+            print(f"Belief not found: {belief_id}", file=sys.stderr)
+            sys.exit(1)
+
+        belief_text = node.get("text", "")
+        truth_value = node.get("truth_value", "?")
+        print(f"Belief: {belief_id} [{truth_value}]", file=sys.stderr)
+        print(f"  {belief_text}", file=sys.stderr)
 
     # --- Gather fix context ---
     fix_diff = ""
@@ -3229,6 +3302,8 @@ def cmd_verify_fix(args):
         return
 
     verdict_data["belief_id"] = belief_id
+    if is_issue_mode:
+        verdict_data["issue"] = issue_ref
     verdict = verdict_data["verdict"]
     reason = verdict_data.get("reason", "")
 
@@ -3236,51 +3311,80 @@ def cmd_verify_fix(args):
 
     if verdict == "FIXED":
         fix_source = f"PR {pr_ref}" if pr_ref else f"commit {commit_ref}"
-        retract_reason = f"Fixed by {fix_source}: {reason}"
-        try:
-            result = retract_node(belief_id, reason=retract_reason, db_path=db_path)
-            print(f"\n  Retracted: {belief_id}", file=sys.stderr)
-            went_out = result.get("went_out", [])
-            went_in = result.get("went_in", [])
-            if went_out:
-                print(f"  Cascade: {len(went_out)} belief(s) went OUT", file=sys.stderr)
-                for nid in went_out[:5]:
-                    print(f"    {nid}", file=sys.stderr)
-            if went_in:
-                print(f"  Restored: {len(went_in)} belief(s) went IN", file=sys.stderr)
-        except Exception as e:
-            print(f"  Failed to retract: {e}", file=sys.stderr)
 
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        try:
-            set_metadata(belief_id, "fixed_at", now, db_path=db_path)
-            set_metadata(belief_id, "fixed_by", fix_source, db_path=db_path)
-        except Exception as e:
-            print(f"  Warning: failed to set metadata: {e}", file=sys.stderr)
-
-        issues = _load_issues_registry(project_dir)
-        for issue in issues:
-            if issue.get("belief_id") == belief_id:
-                issue["state"] = "fixed"
-                issue["fixed_at"] = now
-                _save_issues_registry(issues, project_dir)
-                print(
-                    f"  Updated issue registry: {issue.get('url', belief_id)}",
-                    file=sys.stderr,
+        if is_issue_mode:
+            print(f"\n  Issue #{issue_ref} verified as fixed.", file=sys.stderr)
+            if comment_on_issue:
+                _post_issue_comment(
+                    issue_ref, fix_source, reason, verdict_data, abs_repo
                 )
-                break
+        else:
+            from reasonsforge.api import retract_node, set_metadata
+
+            retract_reason = f"Fixed by {fix_source}: {reason}"
+            try:
+                result = retract_node(belief_id, reason=retract_reason, db_path=db_path)
+                print(f"\n  Retracted: {belief_id}", file=sys.stderr)
+                went_out = result.get("went_out", [])
+                went_in = result.get("went_in", [])
+                if went_out:
+                    print(
+                        f"  Cascade: {len(went_out)} belief(s) went OUT",
+                        file=sys.stderr,
+                    )
+                    for nid in went_out[:5]:
+                        print(f"    {nid}", file=sys.stderr)
+                if went_in:
+                    print(
+                        f"  Restored: {len(went_in)} belief(s) went IN",
+                        file=sys.stderr,
+                    )
+            except Exception as e:
+                print(f"  Failed to retract: {e}", file=sys.stderr)
+
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            try:
+                set_metadata(belief_id, "fixed_at", now, db_path=db_path)
+                set_metadata(belief_id, "fixed_by", fix_source, db_path=db_path)
+            except Exception as e:
+                print(f"  Warning: failed to set metadata: {e}", file=sys.stderr)
+
+            issues = _load_issues_registry(project_dir)
+            for issue in issues:
+                if issue.get("belief_id") == belief_id:
+                    issue["state"] = "fixed"
+                    issue["fixed_at"] = now
+                    _save_issues_registry(issues, project_dir)
+                    print(
+                        f"  Updated issue registry: {issue.get('url', belief_id)}",
+                        file=sys.stderr,
+                    )
+                    break
 
     elif verdict == "PARTIAL":
-        print("\n  Fix is partial — belief not retracted.", file=sys.stderr)
+        print("\n  Fix is partial.", file=sys.stderr)
         gap = verdict_data.get("gap_description", "")
         affected = verdict_data.get("affected_files", [])
         if gap:
             print(f"  Gap: {gap}", file=sys.stderr)
         if affected:
             print(f"  Affected files: {', '.join(affected)}", file=sys.stderr)
-        print("  Consider updating the belief or filing a follow-up.", file=sys.stderr)
+        if is_issue_mode:
+            print("  Consider filing a follow-up issue.", file=sys.stderr)
+            if comment_on_issue:
+                _post_issue_comment(
+                    issue_ref, fix_source, reason, verdict_data, abs_repo
+                )
+        else:
+            print(
+                "  Consider updating the belief or filing a follow-up.",
+                file=sys.stderr,
+            )
     else:
-        print("\n  Belief not retracted.", file=sys.stderr)
+        if is_issue_mode:
+            print(f"\n  Issue #{issue_ref} not fixed.", file=sys.stderr)
+        else:
+            print("\n  Belief not retracted.", file=sys.stderr)
 
     output_json = getattr(args, "output_json", None)
     if output_json:
@@ -3288,6 +3392,36 @@ def cmd_verify_fix(args):
         with open(output_json, "w") as f:
             json.dump(verdict_data, f, indent=2)
         print(f"  Result written to {output_json}", file=sys.stderr)
+
+
+def _post_issue_comment(
+    issue_ref: str,
+    fix_source: str,
+    reason: str,
+    verdict_data: dict,
+    cwd: str,
+):
+    verdict = verdict_data["verdict"]
+    gap = verdict_data.get("gap_description", "")
+
+    if verdict == "FIXED":
+        body = f"**Verify-fix: FIXED**\n\nFix source: {fix_source}\n\n{reason}"
+    elif verdict == "PARTIAL":
+        body = f"**Verify-fix: PARTIAL**\n\nFix source: {fix_source}\n\n{reason}" + (
+            f"\n\n**Remaining gap:** {gap}" if gap else ""
+        )
+    else:
+        body = f"**Verify-fix: {verdict}**\n\n{reason}"
+
+    cmd = ["gh", "issue", "comment", str(issue_ref), "--body", body]
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    if result.returncode == 0:
+        print(f"  Posted comment on issue #{issue_ref}", file=sys.stderr)
+    else:
+        print(
+            f"  Failed to comment on issue: {result.stderr.strip()}",
+            file=sys.stderr,
+        )
 
 
 def _get_pr_diff(pr_ref: str, repo_path: str) -> tuple[str, str]:
