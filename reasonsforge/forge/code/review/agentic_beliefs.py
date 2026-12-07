@@ -8,6 +8,7 @@ returns a curated set of relevant beliefs with rationales.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -198,7 +199,12 @@ async def agentic_beliefs_search(
     timeout: int = 300,
     max_iterations: int = MAX_ITERATIONS,
 ) -> list[dict]:
-    from ..llm import invoke
+    from reasonsforge.llm import invoke_model
+
+    async def invoke(prompt, model, timeout=300):
+        return await asyncio.get_event_loop().run_in_executor(
+            None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
 
     tool_desc = "\n".join(
         f"- **{t['name']}**: {t['description']}\n"
