@@ -894,10 +894,44 @@ def cmd_review(args) -> None:
 
     result = aggregate_reviews(diff_ref, reviews, spec)
 
+    # Validate cited belief IDs against the belief network
+    belief_validation = {}
+    if resolved_db:
+        from .validate_beliefs import (
+            annotate_reviews,
+            extract_cited_belief_ids,
+            format_validation_summary,
+            validate_belief_ids,
+        )
+
+        cited = extract_cited_belief_ids(result.reviews)
+        if cited:
+            print(
+                f"Validating {len(cited)} cited belief ID(s)...",
+                file=sys.stderr,
+            )
+            belief_validation = validate_belief_ids(cited, resolved_db)
+            annotate_reviews(result.reviews, belief_validation)
+            invalid = sum(
+                1 for r in belief_validation.values() if r["status"] != "valid"
+            )
+            if invalid:
+                print(
+                    f"  {invalid} belief ID(s) need attention",
+                    file=sys.stderr,
+                )
+            else:
+                print("  All cited belief IDs valid.", file=sys.stderr)
+
     if output == "full":
         report = format_aggregate_review(result)
     else:
         report = format_summary(result)
+
+    if belief_validation:
+        validation_section = format_validation_summary(belief_validation)
+        if validation_section:
+            report += "\n\n" + validation_section
 
     if docstring_findings:
         report += "\n\n## Docstring Issues\n\n"
@@ -924,6 +958,12 @@ def cmd_review(args) -> None:
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(report)
     print(f"Saved report to {report_path}", file=sys.stderr)
+
+    if belief_validation:
+        val_path = os.path.join(output_dir, "belief-validation.json")
+        with open(val_path, "w", encoding="utf-8") as f:
+            json.dump(belief_validation, f, indent=2)
+        print(f"Saved belief validation to {val_path}", file=sys.stderr)
 
     if all_observations:
         obs_path = os.path.join(output_dir, "observations.json")
