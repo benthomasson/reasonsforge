@@ -39,7 +39,7 @@ TOOLS = [
     },
     {
         "name": "select_belief",
-        "description": "Select a belief from search results to include in the review. Use the ref shown in search results (e.g. '3:storage-save'). Do NOT call this in the same response as search_beliefs — search first, then select in your next response.",
+        "description": "Select a belief to include in the review. Use the ref shown in search results (e.g. '3:storage-save'). You may select beliefs from PREVIOUS search results alongside new searches.",
         "parameters": {
             "ref": "string (e.g. '3:storage-save' — the number:prefix from search results)",
             "rationale": "string (why this belief is relevant to the diff)",
@@ -57,7 +57,7 @@ TOOLS = [
     },
 ]
 
-MAX_ITERATIONS = 8
+MAX_ITERATIONS = 12
 
 TOOL_CALL_PATTERN = re.compile(r"```tool_call\n(.*?)\n```", re.DOTALL)
 FINAL_ANSWER_PATTERN = re.compile(r"```final_answer\n(.*?)\n```", re.DOTALL)
@@ -339,17 +339,18 @@ Search results are numbered with a short prefix like `[3:storage-save]`. Use the
 1. Read the diff carefully. Identify: changed functions, modified behavior, affected invariants, touched modules.
 2. Use `list_topics` to understand what belief categories exist.
 3. Use `search_beliefs` with specific terms from the diff — function names, class names, module names, behavioral concepts.
-4. **Review the search results**, then in your NEXT response use `select_belief` with the refs shown.
-5. Use `show_belief` or `explain_belief` with a ref to investigate candidates.
-6. Use `deselect_belief` if you later decide a belief is not relevant.
-7. Call `done` ALONE when finished — not in the same response as `select_belief`.
+4. **Review the search results**, then use `select_belief` with the refs shown.
+5. You CAN select beliefs from previous searches while running new searches in the same response.
+6. Use `show_belief` or `explain_belief` with a ref to investigate candidates.
+7. Use `deselect_belief` if you later decide a belief is not relevant.
+8. Call `done` when you have 15+ beliefs or have searched all relevant topics.
 
 ## Rules
-- **Search first, select later.** Do NOT call `select_belief` in the same response as `search_beliefs`. Read results first, select in the next response.
+- You can mix `select_belief` (for refs from PREVIOUS searches) with new `search_beliefs` calls. Only selections using refs from the CURRENT search response will be deferred.
 - Do NOT select beliefs just because they mention the same file. The belief must relate to the specific BEHAVIOR being changed.
-- Aim for 15-30 beliefs maximum. Quality over quantity.
+- Aim for 15-30 beliefs. Quality over quantity.
 - Each `select_belief` call needs a rationale explaining WHY the belief is relevant.
-- You have up to {MAX_ITERATIONS} iterations. Use them wisely — start broad, then narrow.
+- You have up to {MAX_ITERATIONS} iterations. If you have 10+ beliefs and have covered the main topics, call `done` rather than searching exhaustively.
 
 ## Selected Beliefs
 
@@ -423,6 +424,7 @@ async def agentic_beliefs_search(
     collected: dict[str, dict] = {}
     registry = BeliefRegistry()
     conversation = ""
+    no_select_streak = 0
 
     for iteration in range(1, max_iterations + 1):
         collected_summary = _format_collected(collected, registry)
@@ -480,18 +482,10 @@ async def agentic_beliefs_search(
             else:
                 discovery_calls.append(call)
 
-        # If discovery and select are mixed, defer select to next iteration
-        if discovery_calls and select_calls:
-            print(
-                f"    ⚠ Deferring {len(select_calls)} select calls until after search results",
-                file=sys.stderr,
-            )
-            select_calls_deferred = select_calls
-            select_calls = []
-        else:
-            select_calls_deferred = []
+        # Track which refs existed before this iteration's searches
+        prior_refs = set(registry._entries.keys())
 
-        # Execute discovery tools first
+        # Execute discovery tools first (may add new refs to registry)
         tool_results = []
         for call in discovery_calls:
             name = call.get("name", "")
@@ -503,8 +497,28 @@ async def agentic_beliefs_search(
             if result:
                 tool_results.append({"name": name, "params": params, "result": result})
 
-        # Then execute select tools
-        for call in select_calls:
+        # Process select calls — defer only those referencing NEW refs from this iteration
+        select_calls_deferred = []
+        select_calls_now = []
+        if discovery_calls and select_calls:
+            for call in select_calls:
+                ref = call.get("params", {}).get("ref", "")
+                ref_num = _extract_ref_num(ref)
+                if ref_num is not None and ref_num in prior_refs:
+                    select_calls_now.append(call)
+                else:
+                    select_calls_deferred.append(call)
+            if select_calls_deferred:
+                print(
+                    f"    ⚠ Deferring {len(select_calls_deferred)} select calls "
+                    f"(refs from current search)",
+                    file=sys.stderr,
+                )
+        else:
+            select_calls_now = select_calls
+
+        collected_before = len(collected)
+        for call in select_calls_now:
             name = call.get("name", "")
             params = call.get("params", {})
             print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
@@ -512,9 +526,25 @@ async def agentic_beliefs_search(
             if result:
                 tool_results.append({"name": name, "params": params, "result": result})
 
+        selections_made = len(collected) - collected_before
+
         # Only honor done if no other tool calls were in this response
         if has_done and not discovery_calls and not select_calls:
             print(f"  Done — {len(collected)} beliefs selected", file=sys.stderr)
+            return list(collected.values())
+
+        # Auto-done: if 2+ consecutive iterations with no selections and we have beliefs
+        if selections_made == 0 and not select_calls_deferred:
+            no_select_streak += 1
+        else:
+            no_select_streak = 0
+
+        if no_select_streak >= 2 and collected:
+            print(
+                f"  Auto-done — no selections for {no_select_streak} iterations, "
+                f"returning {len(collected)} beliefs",
+                file=sys.stderr,
+            )
             return list(collected.values())
 
         conversation += f"\n\n## Iteration {iteration}\n\n"
@@ -530,14 +560,21 @@ async def agentic_beliefs_search(
             refs = [c.get("params", {}).get("ref", "?") for c in select_calls_deferred]
             conversation += (
                 f"\n**Note:** Your select_belief calls ({', '.join(refs)}) were deferred "
-                f"because you mixed them with search calls. Review the search results "
-                f"above, then select beliefs in your next response.\n"
+                f"because those refs are from the current search. Review the results "
+                f"above and re-select in your next response.\n"
             )
 
         if has_done and (discovery_calls or select_calls):
             conversation += (
                 "\n**Note:** `done` was ignored because it was mixed with other tool calls. "
                 "Call `done` alone in a separate response when finished.\n"
+            )
+
+        if no_select_streak >= 1 and collected:
+            conversation += (
+                f"\n**Reminder:** You have {len(collected)} beliefs selected. "
+                f"If you've covered the main topics, call `done`. "
+                f"Searching without selecting will auto-terminate the search.\n"
             )
 
         conversation += (
@@ -550,3 +587,17 @@ async def agentic_beliefs_search(
         file=sys.stderr,
     )
     return list(collected.values())
+
+
+def _extract_ref_num(ref: str) -> int | None:
+    """Extract the number part from a ref like '3:storage-save'."""
+    ref = ref.strip()
+    if ":" in ref:
+        try:
+            return int(ref.split(":", 1)[0])
+        except ValueError:
+            return None
+    try:
+        return int(ref)
+    except ValueError:
+        return None
