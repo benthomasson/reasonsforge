@@ -729,6 +729,17 @@ def register_forge_type_commands(parent_subparsers):
         action="store_true",
         help="Post as PR comment (requires PR number)",
     )
+    cs.add_argument(
+        "--bulk",
+        action="store_true",
+        help="Use bulk filename matching instead of agentic search",
+    )
+    cs.add_argument(
+        "-m",
+        "--model",
+        default="claude",
+        help="Model for agentic search (default: claude)",
+    )
 
     # product — product data from issue trackers
     p = parent_subparsers.add_parser(

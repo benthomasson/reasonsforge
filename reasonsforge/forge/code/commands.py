@@ -5071,6 +5071,8 @@ def cmd_beliefs(args):
     fmt = getattr(args, "format", "markdown")
     output_file = getattr(args, "output", None)
     comment = getattr(args, "comment", False)
+    bulk = getattr(args, "bulk", False)
+    model = getattr(args, "model", "claude")
 
     if not pr and not branch:
         print("Usage: reasonsforge code beliefs <pr-number-or-branch>", file=sys.stderr)
@@ -5116,43 +5118,66 @@ def cmd_beliefs(args):
         print("No changes found.", file=sys.stderr)
         sys.exit(0)
 
-    changed_files = extract_changed_files(diff_content)
-    if not changed_files:
-        print("No changed files detected.", file=sys.stderr)
-        sys.exit(0)
+    if bulk:
+        changed_files = extract_changed_files(diff_content)
+        if not changed_files:
+            print("No changed files detected.", file=sys.stderr)
+            sys.exit(0)
 
-    belief_result = query_beliefs_for_files(changed_files, resolved_db)
-    gated_result = query_gated_beliefs(changed_files, resolved_db)
-    matched = belief_result["beliefs"]
-    gated = gated_result["gated"]
+        belief_result = query_beliefs_for_files(changed_files, resolved_db)
+        gated_result = query_gated_beliefs(changed_files, resolved_db)
+        matched = belief_result["beliefs"]
+        gated = gated_result["gated"]
 
-    if not matched and not gated:
-        print("No relevant beliefs found.", file=sys.stderr)
-        sys.exit(0)
+        if not matched and not gated:
+            print("No relevant beliefs found.", file=sys.stderr)
+            sys.exit(0)
 
-    in_count = sum(1 for b in matched if b["truth_value"] == "IN")
-    out_count = sum(1 for b in matched if b["truth_value"] == "OUT")
-    print(
-        f"Found {len(matched)} beliefs ({in_count} IN, {out_count} OUT)"
-        + (f", {len(gated)} gated" if gated else ""),
-        file=sys.stderr,
-    )
-
-    if fmt == "json":
-        content = json.dumps(
-            {"beliefs": matched, "gated": gated, "changed_files": changed_files},
-            indent=2,
-            default=str,
+        in_count = sum(1 for b in matched if b["truth_value"] == "IN")
+        out_count = sum(1 for b in matched if b["truth_value"] == "OUT")
+        print(
+            f"Found {len(matched)} beliefs ({in_count} IN, {out_count} OUT)"
+            + (f", {len(gated)} gated" if gated else ""),
+            file=sys.stderr,
         )
+
+        if fmt == "json":
+            content = json.dumps(
+                {"beliefs": matched, "gated": gated, "changed_files": changed_files},
+                indent=2,
+                default=str,
+            )
+        else:
+            header = f"## Relevant Beliefs for {diff_ref}\n\n"
+            content = header + format_beliefs_for_prompt(matched, gated)
+            symbols = set()
+            for f in changed_files:
+                stem = Path(f).stem
+                if stem not in {"__init__", "conftest", "setup", "config"}:
+                    symbols.add(stem)
+            content += f"\n*{len(matched)} beliefs from {len(changed_files)} changed files. Searched: {', '.join(sorted(symbols)[:10])}*\n"
     else:
-        header = f"## Relevant Beliefs for {diff_ref}\n\n"
-        content = header + format_beliefs_for_prompt(matched, gated)
-        symbols = set()
-        for f in changed_files:
-            stem = Path(f).stem
-            if stem not in {"__init__", "conftest", "setup", "config"}:
-                symbols.add(stem)
-        content += f"\n*{len(matched)} beliefs from {len(changed_files)} changed files. Searched: {', '.join(sorted(symbols)[:10])}*\n"
+        from .review.agentic_beliefs import (
+            agentic_beliefs_search,
+            format_agentic_beliefs_markdown,
+        )
+
+        beliefs = asyncio.run(
+            agentic_beliefs_search(
+                diff_content=diff_content,
+                db_path=resolved_db,
+                model=model,
+            )
+        )
+
+        if not beliefs:
+            print("No relevant beliefs found.", file=sys.stderr)
+            sys.exit(0)
+
+        if fmt == "json":
+            content = json.dumps(beliefs, indent=2, default=str)
+        else:
+            content = format_agentic_beliefs_markdown(beliefs, diff_ref)
 
     if output_file:
         Path(output_file).parent.mkdir(parents=True, exist_ok=True)
