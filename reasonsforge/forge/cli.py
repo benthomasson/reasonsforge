@@ -741,6 +741,26 @@ def register_forge_type_commands(parent_subparsers):
         help="Model for agentic search (default: claude)",
     )
 
+    # code security-scan
+    cs = code_sub.add_parser(
+        "security-scan",
+        help="Scan a PR or branch diff for security issues",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number or URL")
+    cs.add_argument("-b", "--branch", help="Branch to diff (alternative to PR)")
+    cs.add_argument("--base", default="main", help="Base branch (default: main)")
+    cs.add_argument("-r", "--repo", default=".", help="Repository path")
+    cs.add_argument(
+        "-m", "--model", default="claude", help="Model to use (default: claude)"
+    )
+    cs.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+    cs.add_argument("-o", "--output", help="Write output to file")
+
     # product — product data from issue trackers
     p = parent_subparsers.add_parser(
         "product", help="Analyze product data from issue trackers"
@@ -1508,6 +1528,7 @@ def _cmd_code(args):
         cmd_fix_filenames as _code_fix_filenames,
         cmd_rebase as _code_rebase,
         cmd_beliefs as _code_beliefs,
+        cmd_security_scan as _code_security_scan,
     )
     from .code.pipeline import (
         cmd_analyze,
@@ -1542,6 +1563,7 @@ def _cmd_code(args):
         "fix-filenames": _code_fix_filenames,
         "rebase": _code_rebase,
         "beliefs": _code_beliefs,
+        "security-scan": _code_security_scan,
     }
 
     try:

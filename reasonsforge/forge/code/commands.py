@@ -5191,3 +5191,130 @@ def cmd_beliefs(args):
         print(f"Posted beliefs comment on {diff_ref}", file=sys.stderr)
     else:
         print(content)
+
+
+def cmd_security_scan(args):
+    """Run a standalone security scan on a PR or branch diff."""
+    pr = getattr(args, "pr", None)
+    branch = getattr(args, "branch", None)
+    base = getattr(args, "base", "main")
+    repo = getattr(args, "repo", ".")
+    model = getattr(args, "model", "claude")
+    output_file = getattr(args, "output", None)
+    fmt = getattr(args, "format", "text")
+
+    if not pr and not branch:
+        print(
+            "Usage: reasonsforge code security-scan <pr-number-or-branch>",
+            file=sys.stderr,
+        )
+        print(
+            "       reasonsforge code security-scan --branch <branch> [--base <base>]",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import (
+        fetch_pr_locally,
+        get_pr_diff,
+    )
+    from .review.prompts import build_security_scan_prompt
+    from .review.reviewer import run_model
+
+    try:
+        if pr and repo != ".":
+            head_branch, base_branch, diff_ref = fetch_pr_locally(pr, repo)
+            diff_content = get_diff(head_branch, base_branch, cwd=repo)
+        elif pr:
+            diff_content, diff_ref, _ = get_pr_diff(pr)
+        else:
+            diff_ref = branch
+            diff_content = get_diff(branch, base, cwd=repo)
+    except (RuntimeError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if not diff_content.strip():
+        print("No changes found.", file=sys.stderr)
+        sys.exit(0)
+
+    pr_metadata = None
+    if pr:
+        try:
+            from .review.commands import _parse_ref
+
+            _repo, _pr_num = _parse_ref(pr)
+            meta_cmd = [
+                "gh",
+                "pr",
+                "view",
+                str(_pr_num),
+                "--json",
+                "title,body,commits",
+            ]
+            if _repo:
+                meta_cmd.extend(["--repo", _repo])
+            meta_result = subprocess.run(meta_cmd, capture_output=True, text=True)
+            if meta_result.returncode == 0:
+                meta_data = json.loads(meta_result.stdout)
+                parts = [f"Title: {meta_data.get('title', '')}"]
+                body = meta_data.get("body", "")
+                if body:
+                    parts.append(f"Description:\n{body}")
+                commits = meta_data.get("commits", [])
+                if commits:
+                    msgs = [c.get("messageHeadline", "") for c in commits[:20]]
+                    parts.append(
+                        "Commit messages:\n" + "\n".join(f"- {m}" for m in msgs)
+                    )
+                pr_metadata = "\n\n".join(parts)
+        except Exception:
+            pass
+
+    print(f"Running security scan on {diff_ref} with {model}...", file=sys.stderr)
+    security_prompt = build_security_scan_prompt(diff_content, pr_metadata)
+    security_response = asyncio.run(run_model(model, security_prompt))
+
+    security_passed = True
+    security_findings = []
+    try:
+        match = re.search(r"\{.*\}", security_response, re.DOTALL)
+        if match:
+            scan_result = json.loads(match.group())
+            security_passed = scan_result.get("safe", True)
+            security_findings = scan_result.get("findings", [])
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    result = {"safe": security_passed, "findings": security_findings}
+
+    if fmt == "json":
+        content = json.dumps(result, indent=2)
+    else:
+        if security_passed:
+            content = "Security scan PASSED — no findings."
+        else:
+            lines = [f"Security scan FAILED — {len(security_findings)} finding(s):", ""]
+            for finding in security_findings:
+                sev = finding.get("severity", "UNKNOWN")
+                cat = finding.get("category", "unknown")
+                desc = finding.get("description", "")
+                fpath = finding.get("file", "")
+                line = finding.get("line", "")
+                evidence = finding.get("evidence", "")
+                loc = f" ({fpath}:{line})" if fpath else ""
+                lines.append(f"  [{sev}] {cat}{loc}: {desc}")
+                if evidence:
+                    lines.append(f"         Evidence: {evidence}")
+            lines.append("")
+            lines.append("A human should review this PR before proceeding.")
+            content = "\n".join(lines)
+
+    if output_file:
+        Path(output_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_file).write_text(content)
+        print(f"Written to {output_file}", file=sys.stderr)
+    else:
+        print(content)
+
+    sys.exit(0 if security_passed else 3)
