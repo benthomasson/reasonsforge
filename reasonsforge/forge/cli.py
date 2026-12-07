@@ -691,6 +691,12 @@ def register_forge_type_commands(parent_subparsers):
         default=None,
         help="Pre-fetched CI status file (for container use without gh auth)",
     )
+    cs.add_argument(
+        "--json-review",
+        action="store_true",
+        dest="json_review",
+        help="Use structured JSON review output with in-loop belief validation",
+    )
 
     # fix-filenames — repair case-colliding summary filenames
     cs = code_sub.add_parser(

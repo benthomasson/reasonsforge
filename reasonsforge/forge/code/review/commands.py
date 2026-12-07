@@ -264,6 +264,7 @@ def cmd_review(args) -> None:
     reasons_db = getattr(args, "reasons_db", None)
     fixing_beliefs = getattr(args, "fixing_beliefs", None) or []
     ci_status_file = getattr(args, "ci_status_file", None)
+    json_review = getattr(args, "json_review", False)
 
     if fixing_beliefs:
         print(
@@ -681,15 +682,35 @@ def cmd_review(args) -> None:
             print("No new observations requested.", file=sys.stderr)
 
         print(f"Running review with {', '.join(models)}...", file=sys.stderr)
-        review_prompt = build_review_prompt(
-            diff_content,
-            spec_content,
-            observations=all_observations if all_observations else None,
-            beliefs_content=beliefs_content,
-            issue_content=issue_content,
-            fixing_beliefs=fixing_beliefs,
-            ci_status=ci_status,
-        )
+        if json_review:
+            from .prompts.review_json import build_review_json_prompt
+            from .json_reviewer import (
+                parse_json_review,
+                extract_cited_belief_ids_from_json,
+                build_belief_feedback,
+            )
+
+            belief_feedback = None
+            review_prompt = build_review_json_prompt(
+                diff_content,
+                spec_content,
+                observations=all_observations if all_observations else None,
+                beliefs_content=beliefs_content,
+                issue_content=issue_content,
+                fixing_beliefs=fixing_beliefs,
+                ci_status=ci_status,
+                belief_feedback=belief_feedback,
+            )
+        else:
+            review_prompt = build_review_prompt(
+                diff_content,
+                spec_content,
+                observations=all_observations if all_observations else None,
+                beliefs_content=beliefs_content,
+                issue_content=issue_content,
+                fixing_beliefs=fixing_beliefs,
+                ci_status=ci_status,
+            )
         with open(
             os.path.join(output_dir, f"{iter_prefix}-review-prompt.txt"), "w"
         ) as f:
@@ -703,6 +724,9 @@ def cmd_review(args) -> None:
             )
         )
 
+        if json_review:
+            reviews = [parse_json_review(r.model, r.raw_response) for r in reviews]
+
         for model_review in reviews:
             safe_model = model_review.model.replace("/", "-").replace(":", "-")
             with open(
@@ -711,11 +735,73 @@ def cmd_review(args) -> None:
             ) as f:
                 f.write(model_review.raw_response)
 
+        # JSON review: validate belief IDs and retry with feedback if needed
+        if json_review and resolved_db and beliefs_content:
+            from .validate_beliefs import validate_belief_ids
+
+            all_cited = set()
+            for r in reviews:
+                all_cited |= extract_cited_belief_ids_from_json(r.raw_response)
+            if all_cited:
+                belief_validation = validate_belief_ids(all_cited, resolved_db)
+                feedback = build_belief_feedback(belief_validation)
+                if feedback and iteration < max_iterations:
+                    invalid_count = sum(
+                        1 for v in belief_validation.values() if v["status"] != "valid"
+                    )
+                    print(
+                        f"  {invalid_count} invalid belief ID(s), re-reviewing with feedback...",
+                        file=sys.stderr,
+                    )
+                    review_prompt = build_review_json_prompt(
+                        diff_content,
+                        spec_content,
+                        observations=all_observations if all_observations else None,
+                        beliefs_content=beliefs_content,
+                        issue_content=issue_content,
+                        fixing_beliefs=fixing_beliefs,
+                        ci_status=ci_status,
+                        belief_feedback=feedback,
+                    )
+                    with open(
+                        os.path.join(
+                            output_dir,
+                            f"{iter_prefix}-review-feedback-prompt.txt",
+                        ),
+                        "w",
+                    ) as f:
+                        f.write(review_prompt)
+
+                    reviews = asyncio.run(
+                        review_with_models(
+                            models,
+                            review_prompt,
+                            observations=all_observations if all_observations else None,
+                        )
+                    )
+                    reviews = [
+                        parse_json_review(r.model, r.raw_response) for r in reviews
+                    ]
+
+                    for model_review in reviews:
+                        safe_model = model_review.model.replace("/", "-").replace(
+                            ":", "-"
+                        )
+                        with open(
+                            os.path.join(
+                                output_dir,
+                                f"{iter_prefix}-{safe_model}-feedback-response.txt",
+                            ),
+                            "w",
+                        ) as f:
+                            f.write(model_review.raw_response)
+
         more_obs_requested = []
-        for review_result in reviews:
-            obs_requests = parse_observations(review_result.raw_response)
-            if obs_requests:
-                more_obs_requested.extend(obs_requests)
+        if not json_review:
+            for review_result in reviews:
+                obs_requests = parse_observations(review_result.raw_response)
+                if obs_requests:
+                    more_obs_requested.extend(obs_requests)
 
         if not more_obs_requested:
             print(
@@ -775,15 +861,29 @@ def cmd_review(args) -> None:
                 ) as f:
                     json.dump(gap_results, f, indent=2, default=str)
 
-                review_prompt = build_review_prompt(
-                    diff_content,
-                    spec_content,
-                    observations=all_observations,
-                    beliefs_content=beliefs_content,
-                    issue_content=issue_content,
-                    fixing_beliefs=fixing_beliefs,
-                    ci_status=ci_status,
-                )
+                if json_review:
+                    from .prompts.review_json import build_review_json_prompt
+                    from .json_reviewer import parse_json_review
+
+                    review_prompt = build_review_json_prompt(
+                        diff_content,
+                        spec_content,
+                        observations=all_observations,
+                        beliefs_content=beliefs_content,
+                        issue_content=issue_content,
+                        fixing_beliefs=fixing_beliefs,
+                        ci_status=ci_status,
+                    )
+                else:
+                    review_prompt = build_review_prompt(
+                        diff_content,
+                        spec_content,
+                        observations=all_observations,
+                        beliefs_content=beliefs_content,
+                        issue_content=issue_content,
+                        fixing_beliefs=fixing_beliefs,
+                        ci_status=ci_status,
+                    )
                 reviews = asyncio.run(
                     review_with_models(
                         models,
@@ -791,6 +891,10 @@ def cmd_review(args) -> None:
                         observations=all_observations,
                     )
                 )
+                if json_review:
+                    reviews = [
+                        parse_json_review(r.model, r.raw_response) for r in reviews
+                    ]
                 for model_review in reviews:
                     safe_model = model_review.model.replace("/", "-").replace(":", "-")
                     with open(
@@ -895,8 +999,9 @@ def cmd_review(args) -> None:
     result = aggregate_reviews(diff_ref, reviews, spec)
 
     # Validate cited belief IDs against the belief network
-    belief_validation = {}
-    if resolved_db:
+    # For JSON reviews, validation already ran in-loop with feedback;
+    # run final validation here to capture the post-feedback state.
+    if not json_review and resolved_db:
         from .validate_beliefs import (
             annotate_reviews,
             extract_cited_belief_ids,
@@ -922,13 +1027,35 @@ def cmd_review(args) -> None:
                 )
             else:
                 print("  All cited belief IDs valid.", file=sys.stderr)
+    elif json_review and resolved_db:
+        from .validate_beliefs import validate_belief_ids
+        from .json_reviewer import extract_cited_belief_ids_from_json
 
-    if output == "full":
+        all_cited = set()
+        for r in result.reviews:
+            all_cited |= extract_cited_belief_ids_from_json(r.raw_response)
+        if all_cited:
+            belief_validation = validate_belief_ids(all_cited, resolved_db)
+
+    if json_review and output == "full":
+        from .json_reviewer import format_json_review_report
+
+        report = format_json_review_report(
+            result.reviews,
+            diff_ref=diff_ref,
+            gate=result.gate,
+            disagreements=result.disagreements,
+            spec_file=spec,
+            belief_validation=belief_validation if belief_validation else None,
+        )
+    elif output == "full":
         report = format_aggregate_review(result)
     else:
         report = format_summary(result)
 
-    if belief_validation:
+    if not json_review and belief_validation:
+        from .validate_beliefs import format_validation_summary
+
         validation_section = format_validation_summary(belief_validation)
         if validation_section:
             report += "\n\n" + validation_section
