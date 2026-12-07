@@ -3,7 +3,7 @@
 Uses an LLM to search and filter beliefs from reasons.db based on the
 actual diff content, not just filename matching. The LLM calls tools
 (search, show, explain, topics) to explore the belief network and
-incrementally builds a curated list via add_belief/remove_belief tools.
+incrementally builds a curated list via select_belief/deselect_belief tools.
 """
 
 from __future__ import annotations
@@ -37,16 +37,16 @@ TOOLS = [
         "parameters": {"limit": "integer (default: 30)"},
     },
     {
-        "name": "add_belief",
-        "description": "Add a belief to your collected list. The ID is validated immediately — you will be told if it does not exist. Add beliefs as you find them rather than saving them for the end.",
+        "name": "select_belief",
+        "description": "Select a belief from your search results to include in the review. You can ONLY select IDs that appeared in a previous search_beliefs, show_belief, or explain_belief result. The ID is validated immediately.",
         "parameters": {
-            "id": "string (exact belief ID from search results)",
+            "id": "string (exact belief ID copied from search results)",
             "rationale": "string (why this belief is relevant to the diff)",
         },
     },
     {
-        "name": "remove_belief",
-        "description": "Remove a belief from your collected list. Use this if you later decide a belief is not relevant.",
+        "name": "deselect_belief",
+        "description": "Remove a belief from your selected list. Use this if you later decide a belief is not relevant.",
         "parameters": {"id": "string"},
     },
     {
@@ -63,27 +63,35 @@ FINAL_ANSWER_PATTERN = re.compile(r"```final_answer\n(.*?)\n```", re.DOTALL)
 
 
 def _execute_tool(
-    name: str, params: dict, db_path: str, collected: dict[str, dict]
+    name: str,
+    params: dict,
+    db_path: str,
+    collected: dict[str, dict],
+    seen_ids: set[str],
 ) -> str | None:
     """Execute a tool call. Returns result text, or None for the done signal."""
     try:
         if name == "search_beliefs":
             query = params.get("query", "")
             include_out = params.get("include_out", False)
-            return api.search(
+            result = api.search(
                 query=query,
                 db_path=db_path,
                 format="compact",
                 include_out=bool(include_out),
             )
+            _extract_ids_from_result(result, seen_ids)
+            return result
 
         elif name == "show_belief":
             node_id = params.get("node_id", "")
+            seen_ids.add(node_id)
             result = api.show_node(node_id=node_id, db_path=db_path)
             return json.dumps(result, indent=2, default=str)
 
         elif name == "explain_belief":
             node_id = params.get("node_id", "")
+            seen_ids.add(node_id)
             result = api.explain_node(node_id=node_id, db_path=db_path)
             return json.dumps(result, indent=2, default=str)
 
@@ -92,15 +100,15 @@ def _execute_tool(
             result = api.topics(limit=limit, db_path=db_path)
             return json.dumps(result, indent=2)
 
-        elif name == "add_belief":
-            return _handle_add_belief(params, db_path, collected)
+        elif name == "select_belief":
+            return _handle_select_belief(params, db_path, collected, seen_ids)
 
-        elif name == "remove_belief":
+        elif name == "deselect_belief":
             bid = params.get("id", "")
             if bid in collected:
                 del collected[bid]
-                return f"Removed `{bid}` from collected list ({len(collected)} beliefs now)."
-            return f"`{bid}` is not in your collected list."
+                return f"Removed `{bid}` from selected list ({len(collected)} beliefs now)."
+            return f"`{bid}` is not in your selected list."
 
         elif name == "done":
             return None
@@ -110,7 +118,19 @@ def _execute_tool(
         return f"Error: {e}"
 
 
-def _handle_add_belief(params: dict, db_path: str, collected: dict[str, dict]) -> str:
+_BELIEF_ID_RE = re.compile(
+    r"(?:^|\s|`)([a-z][a-z0-9]+(?:-[a-z0-9]+)+)(?:`|\s|$)", re.MULTILINE
+)
+
+
+def _extract_ids_from_result(text: str, seen_ids: set[str]) -> None:
+    for match in _BELIEF_ID_RE.finditer(text):
+        seen_ids.add(match.group(1))
+
+
+def _handle_select_belief(
+    params: dict, db_path: str, collected: dict[str, dict], seen_ids: set[str]
+) -> str:
     bid = params.get("id", "")
     rationale = params.get("rationale", "")
     if not bid:
@@ -119,8 +139,15 @@ def _handle_add_belief(params: dict, db_path: str, collected: dict[str, dict]) -
     if bid in collected:
         if rationale:
             collected[bid]["rationale"] = rationale
-            return f"`{bid}` already collected — updated rationale."
-        return f"`{bid}` already in your collected list."
+            return f"`{bid}` already selected — updated rationale."
+        return f"`{bid}` already in your selected list."
+
+    if bid not in seen_ids:
+        return (
+            f"Error: `{bid}` was not in any search result. "
+            f"You can only select IDs returned by search_beliefs, show_belief, "
+            f"or explain_belief. Search for it first."
+        )
 
     try:
         from reasonsforge.api import _with_network
@@ -135,21 +162,16 @@ def _handle_add_belief(params: dict, db_path: str, collected: dict[str, dict]) -
                     "rationale": rationale,
                 }
                 return (
-                    f"Added `{bid}` ({node.truth_value}). "
-                    f"{len(collected)} beliefs collected."
+                    f"Selected `{bid}` ({node.truth_value}). "
+                    f"{len(collected)} beliefs selected."
                 )
             else:
-                all_ids = set(net.nodes.keys())
-                suggestion = _find_closest_id(bid, all_ids)
+                suggestion = _find_closest_id(bid, seen_ids & set(net.nodes.keys()))
                 if suggestion:
                     return (
-                        f"Error: `{bid}` does not exist. "
-                        f"Did you mean `{suggestion}`? Use the exact ID."
+                        f"Error: `{bid}` does not exist. Did you mean `{suggestion}`?"
                     )
-                return (
-                    f"Error: `{bid}` does not exist in the belief network. "
-                    f"Use search_beliefs to find valid IDs."
-                )
+                return f"Error: `{bid}` does not exist in the belief network."
     except Exception as e:
         return f"Error validating belief: {e}"
 
@@ -236,16 +258,16 @@ Available tools:
 2. Use `list_topics` to understand what belief categories exist.
 3. Use `search_beliefs` with specific terms from the diff — function names, class names, module names, behavioral concepts.
 4. Use `show_belief` or `explain_belief` to investigate promising candidates.
-5. **Use `add_belief` immediately** when you find a relevant belief — don't wait until the end.
-6. Use `remove_belief` if you later decide a belief is not relevant.
+5. **Use `select_belief` immediately** when you find a relevant belief in search results — don't wait until the end.
+6. Use `deselect_belief` if you later decide a belief is not relevant.
 7. Call `done` when you have searched thoroughly and are satisfied with your list.
 
 ## Rules
-- Do NOT add beliefs just because they mention the same file. The belief must relate to the specific BEHAVIOR being changed.
+- Do NOT select beliefs just because they mention the same file. The belief must relate to the specific BEHAVIOR being changed.
 - Aim for 15-30 beliefs maximum. Quality over quantity.
-- Each `add_belief` call needs a rationale explaining WHY the belief is relevant.
+- Each `select_belief` call needs a rationale explaining WHY the belief is relevant.
 - You have up to {MAX_ITERATIONS} iterations. Use them wisely — start broad, then narrow.
-- **Add beliefs as you go.** Do not save them for the end. Each `add_belief` validates the ID immediately and tells you if it doesn't exist.
+- **Select beliefs as you find them in search results.** You can ONLY select IDs that appeared in a previous tool result. Copy the exact ID from the search output — do not invent or guess IDs.
 
 ## Collected Beliefs
 
@@ -259,7 +281,7 @@ Available tools:
 
 {conversation_history}
 
-Begin by analyzing the diff, then search for relevant beliefs. Use `add_belief` to collect beliefs as you find them."""
+Begin by analyzing the diff, then search for relevant beliefs. Use `select_belief` to pick beliefs from your search results."""
 
 
 def format_agentic_beliefs_markdown(beliefs: list[dict], diff_ref: str) -> str:
@@ -317,6 +339,7 @@ async def agentic_beliefs_search(
     )
 
     collected: dict[str, dict] = {}
+    seen_ids: set[str] = set()
     conversation = ""
 
     for iteration in range(1, max_iterations + 1):
@@ -335,11 +358,13 @@ async def agentic_beliefs_search(
             for item in final:
                 bid = item.get("id", "")
                 if bid and bid not in collected:
+                    seen_ids.add(bid)
                     _execute_tool(
-                        "add_belief",
+                        "select_belief",
                         {"id": bid, "rationale": item.get("rationale", "")},
                         db_path,
                         collected,
+                        seen_ids,
                     )
             print(f"  Found {len(collected)} relevant beliefs", file=sys.stderr)
             return list(collected.values())
@@ -363,7 +388,7 @@ async def agentic_beliefs_search(
             name = call.get("name", "")
             params = call.get("params", {})
             print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
-            result = _execute_tool(name, params, db_path, collected)
+            result = _execute_tool(name, params, db_path, collected, seen_ids)
             if result is None:
                 done_signaled = True
                 break
@@ -372,7 +397,7 @@ async def agentic_beliefs_search(
             tool_results.append({"name": name, "params": params, "result": result})
 
         if done_signaled:
-            print(f"  Done — {len(collected)} beliefs collected", file=sys.stderr)
+            print(f"  Done — {len(collected)} beliefs selected", file=sys.stderr)
             return list(collected.values())
 
         conversation += f"\n\n## Iteration {iteration}\n\n"
@@ -384,8 +409,8 @@ async def agentic_beliefs_search(
                 f"```\n{tr['result']}\n```\n"
             )
         conversation += (
-            "\nContinue searching, use `add_belief` to collect relevant beliefs, "
-            "or call `done` if you have searched thoroughly."
+            "\nContinue searching, use `select_belief` to pick relevant beliefs "
+            "from results, or call `done` if you have searched thoroughly."
         )
 
     print(
