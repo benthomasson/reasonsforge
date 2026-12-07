@@ -381,6 +381,8 @@ def format_agentic_beliefs_markdown(beliefs: list[dict], diff_ref: str) -> str:
         lines.append("")
         for b in in_beliefs:
             lines.append(f"- **{b['id']}**: {b['text']}")
+            if b.get("rationale"):
+                lines.append(f"  - *Relevance:* {b['rationale']}")
         lines.append("")
 
     if out_beliefs:
@@ -388,6 +390,8 @@ def format_agentic_beliefs_markdown(beliefs: list[dict], diff_ref: str) -> str:
         lines.append("")
         for b in out_beliefs:
             lines.append(f"- **{b['id']}** [{b.get('truth_value', '?')}]: {b['text']}")
+            if b.get("rationale"):
+                lines.append(f"  - *Relevance:* {b['rationale']}")
         lines.append("")
 
     lines.append(
