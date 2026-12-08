@@ -103,7 +103,7 @@ def _format_examples(examples: list[str]) -> str:
 
 def stage_extract(args, extractor) -> dict:
     """Stage 1: Extract interfaces, config, tests, examples from repo."""
-    repo_path = args.repo
+    repo_path = args.repo or "."
     components = getattr(args, "components", None)
     if components and isinstance(components, str):
         components = [c.strip() for c in components.split(",")]
@@ -304,7 +304,7 @@ def cmd_pipeline(args):
 
     from .extractors.base import detect_language, get_extractor
 
-    repo_path = args.repo
+    repo_path = args.repo or "."
     language = getattr(args, "language", None)
     if not language:
         language = detect_language(repo_path)

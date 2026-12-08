@@ -60,7 +60,7 @@ def register_forge_type_commands(parent_subparsers):
     p = parent_subparsers.add_parser(
         "code", help="Analyze a codebase and extract architectural beliefs"
     )
-    p.add_argument("--repo", default=".", help="Path to git repository")
+    p.add_argument("--repo", default=None, help="Path to git repository")
     p.add_argument("--domain", help="Domain description")
     p.add_argument("--since", help="Analyze commits since this date or SHA")
     p.add_argument(
@@ -72,7 +72,7 @@ def register_forge_type_commands(parent_subparsers):
 
     # code init
     cs = code_sub.add_parser("init", help="Initialize code forge for a codebase")
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--domain", help="Domain name")
     cs.add_argument("--description", help="What this domain covers")
     cs.add_argument("--test-command", help="Shell command to run tests (e.g. 'pytest')")
@@ -81,13 +81,13 @@ def register_forge_type_commands(parent_subparsers):
     cs = code_sub.add_parser(
         "scan", help="Scan repo structure and populate topic queue"
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--model", default="claude")
     cs.add_argument("--timeout", type=int, default=600)
 
     # code explore
     cs = code_sub.add_parser("explore", help="Explore next topic(s) in queue")
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--loop", type=int, default=None, help="Explore up to N topics")
     cs.add_argument("--model", default="claude")
     cs.add_argument("--timeout", type=int, default=600)
@@ -111,7 +111,7 @@ def register_forge_type_commands(parent_subparsers):
         "kind", choices=["file", "function", "diff"], help="What to explain"
     )
     cs.add_argument("target", nargs="?", help="File path or file:symbol")
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--branch", default=None)
     cs.add_argument("--base", default="main")
     cs.add_argument("--since", default=None)
@@ -124,7 +124,7 @@ def register_forge_type_commands(parent_subparsers):
     cs = code_sub.add_parser(
         "walk-commits", help="Walk recent commits and explore changed files"
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--since", default=None)
     cs.add_argument("--since-commit", default=None)
     cs.add_argument("--since-last", action="store_true", dest="since_last")
@@ -144,7 +144,7 @@ def register_forge_type_commands(parent_subparsers):
     cs = code_sub.add_parser(
         "propose-beliefs", help="Extract candidate beliefs from entries"
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--batch-size", type=int, default=5)
     cs.add_argument("--proposals-output", default="proposed-beliefs.md")
     cs.add_argument("--all", action="store_true")
@@ -192,7 +192,7 @@ def register_forge_type_commands(parent_subparsers):
     # code verify
     cs = code_sub.add_parser("verify", help="Check beliefs against current source code")
     cs.add_argument("belief_ids", nargs="*", default=[])
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--category", default=None)
     cs.add_argument("--all", action="store_true")
     cs.add_argument("--retract", action="store_true")
@@ -231,7 +231,7 @@ def register_forge_type_commands(parent_subparsers):
     fix_source.add_argument(
         "--commit", default=None, help="Commit SHA or range (e.g. abc1234 or abc..def)"
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--dry-run", action="store_true", dest="dry_run")
     cs.add_argument("--model", default="claude")
     cs.add_argument("--timeout", type=int, default=600)
@@ -258,7 +258,7 @@ def register_forge_type_commands(parent_subparsers):
         dest="review_file",
         help="Path to review JSON file (from review-beliefs)",
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument(
         "--limit", type=int, default=None, help="Max candidates to research"
     )
@@ -306,7 +306,7 @@ def register_forge_type_commands(parent_subparsers):
 
     # code topics
     cs = code_sub.add_parser("topics", help="Manage exploration queue")
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     topics_sub = cs.add_subparsers(dest="action")
 
     # topics list (default)
@@ -385,7 +385,7 @@ def register_forge_type_commands(parent_subparsers):
 
     # code status
     cs = code_sub.add_parser("status", help="Show code forge dashboard")
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--output", default="reasons.db")
 
     # code analyze
@@ -393,7 +393,7 @@ def register_forge_type_commands(parent_subparsers):
         "analyze",
         help="Full pipeline: scan + explore + propose + review + accept + derive",
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--domain", help="Domain description")
     cs.add_argument(
         "--limit", type=int, default=500, help="Max files to explore (0 = unlimited)"
@@ -442,7 +442,7 @@ def register_forge_type_commands(parent_subparsers):
     cs = code_sub.add_parser(
         "update", help="Incremental update: walk-commits + propose + derive"
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--since", default=None)
     cs.add_argument("--since-commit", default=None)
     cs.add_argument("--since-last", action="store_true", dest="since_last")
@@ -534,7 +534,7 @@ def register_forge_type_commands(parent_subparsers):
         "explore-propose-accept",
         help="Knowledge acquisition: explore + propose + accept loop",
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--model", default="claude")
     cs.add_argument("--timeout", type=int, default=600)
     cs.add_argument("--output", default="reasons.db")
@@ -577,7 +577,7 @@ def register_forge_type_commands(parent_subparsers):
     cs = code_sub.add_parser(
         "refine", help="Iterative refinement: derive + review-beliefs + repair loop"
     )
-    cs.add_argument("--repo", default=".", help="Path to git repository")
+    cs.add_argument("--repo", default=None, help="Path to git repository")
     cs.add_argument("--model", default="claude")
     cs.add_argument("--timeout", type=int, default=600)
     cs.add_argument("--output", default="reasons.db")
@@ -634,7 +634,7 @@ def register_forge_type_commands(parent_subparsers):
     )
     cs.add_argument("--base", default="main", help="Base branch to diff against")
     cs.add_argument("--pr", default=None, help="PR URL or number to review")
-    cs.add_argument("--repo", default=".", help="Repository directory")
+    cs.add_argument("--repo", default=None, help="Repository directory")
     cs.add_argument(
         "-m",
         "--model",
@@ -737,7 +737,7 @@ def register_forge_type_commands(parent_subparsers):
     cs.add_argument("pr", nargs="?", help="PR number or URL")
     cs.add_argument("-b", "--branch", help="Branch to diff (alternative to PR)")
     cs.add_argument("--base", default="main", help="Base branch (default: main)")
-    cs.add_argument("-r", "--repo", default=".", help="Repository path")
+    cs.add_argument("-r", "--repo", default=None, help="Repository path")
     cs.add_argument("--db", dest="reasons_db", help="Path to reasons.db")
     cs.add_argument(
         "--format",
@@ -771,7 +771,7 @@ def register_forge_type_commands(parent_subparsers):
     cs.add_argument("pr", nargs="?", help="PR number or URL")
     cs.add_argument("-b", "--branch", help="Branch to diff (alternative to PR)")
     cs.add_argument("--base", default="main", help="Base branch (default: main)")
-    cs.add_argument("-r", "--repo", default=".", help="Repository path")
+    cs.add_argument("-r", "--repo", default=None, help="Repository path")
     cs.add_argument(
         "-m", "--model", default="claude", help="Model to use (default: claude)"
     )

@@ -18,7 +18,7 @@ def cmd_extract(args):
         stage_extract,
     )
 
-    repo_path = args.repo
+    repo_path = args.repo or "."
     language = getattr(args, "language", None) or detect_language(repo_path)
     if not language:
         print("Could not detect language.", file=sys.stderr)

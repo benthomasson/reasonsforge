@@ -273,7 +273,7 @@ def cmd_init(args):
         "domain": existing.get("domain", domain),
         "created": existing.get("created", date.today().isoformat()),
     }
-    if getattr(args, "repo", None) and args.repo != ".":
+    if getattr(args, "repo", None):
         config["repo_path"] = repo_path
     if getattr(args, "domain", None):
         config["domain"] = domain
