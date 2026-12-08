@@ -14,11 +14,14 @@ import os
 
 try:
     from mcp.server.fastmcp import FastMCP
-except ImportError:
-    raise ImportError(
-        "The 'mcp' package is required for the MCP server. "
-        "Install with: pip install 'reasonsforge[mcp]'"
-    )
+except (ImportError, ModuleNotFoundError):
+    try:
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    except (ImportError, ModuleNotFoundError):
+        raise ImportError(
+            "The 'mcp' package is required for the MCP server. "
+            "Install with: pip install 'reasonsforge[mcp]'"
+        )
 
 from reasonsforge import api
 
