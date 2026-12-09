@@ -1,0 +1,261 @@
+"""Cluster discovery and extraction commands."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def cmd_cluster(args):
+    """Dispatch cluster subcommands."""
+    action = getattr(args, "cluster_command", None)
+    if action == "discover":
+        cmd_cluster_discover(args)
+    elif action == "list":
+        cmd_cluster_list(args)
+    elif action == "extract":
+        cmd_cluster_extract(args)
+    else:
+        print("Usage: reasonsforge cluster {discover,list,extract}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _get_clusters_path(args):
+    """Get the path to the saved clusters JSON file."""
+    explicit = getattr(args, "clusters_file", None)
+    if explicit:
+        return explicit
+    db_path = getattr(args, "db", "reasons.db")
+    return os.path.join(os.path.dirname(os.path.abspath(db_path)), "clusters.json")
+
+
+def _get_db_path(args):
+    """Get the database path from args."""
+    return getattr(args, "db", "reasons.db")
+
+
+def cmd_cluster_discover(args):
+    """Discover natural topic clusters using HDBSCAN."""
+    from ...cluster import discover_clusters
+
+    db_path = _get_db_path(args)
+    if not Path(db_path).exists():
+        print(f"Error: {db_path} not found", file=sys.stderr)
+        sys.exit(1)
+
+    min_cluster_size = getattr(args, "min_cluster_size", 15)
+    min_samples = getattr(args, "min_samples", 5)
+    fmt = getattr(args, "format", "text")
+    save = getattr(args, "save", False)
+
+    print(f"Discovering clusters in {db_path}...", file=sys.stderr)
+    result = discover_clusters(
+        db_path,
+        min_cluster_size=min_cluster_size,
+        min_samples=min_samples,
+    )
+
+    if fmt == "json":
+        out = {
+            "n_beliefs": result["n_beliefs"],
+            "n_clusters": result["n_clusters"],
+            "n_noise": result["n_noise"],
+            "clusters": [
+                {
+                    "id": c["id"],
+                    "size": c["size"],
+                    "in_count": c["in_count"],
+                    "out_count": c["out_count"],
+                    "retraction_rate": round(c["retraction_rate"], 4),
+                    "top_terms": c["top_terms"],
+                }
+                for c in result["clusters"]
+            ],
+        }
+        print(json.dumps(out, indent=2))
+    else:
+        n = result["n_beliefs"]
+        nc = result["n_clusters"]
+        nn = result["n_noise"]
+        print(f"\n{n} beliefs → {nc} clusters, {nn} noise ({nn * 100 / n:.1f}%)\n")
+        print(
+            f"{'Cluster':>8s}  {'Size':>5s}  {'IN':>4s}  {'OUT':>4s}  "
+            f"{'Retract%':>8s}  Top Terms"
+        )
+        print("-" * 80)
+        for c in result["clusters"]:
+            tag = f"C{c['id']}"
+            terms = ", ".join(c["top_terms"])
+            print(
+                f"{tag:>8s}  {c['size']:>5d}  {c['in_count']:>4d}  "
+                f"{c['out_count']:>4d}  {c['retraction_rate']:>7.1%}  {terms}"
+            )
+
+    if save:
+        output_path = getattr(args, "output", None)
+        clusters_path = output_path or _get_clusters_path(args)
+        parent = os.path.dirname(os.path.abspath(clusters_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        save_data = {
+            "n_beliefs": result["n_beliefs"],
+            "n_clusters": result["n_clusters"],
+            "n_noise": result["n_noise"],
+            "embedding_model": result["embedding_model"],
+            "clusters": [
+                {
+                    "id": c["id"],
+                    "size": c["size"],
+                    "in_count": c["in_count"],
+                    "out_count": c["out_count"],
+                    "retraction_rate": round(c["retraction_rate"], 4),
+                    "top_terms": c["top_terms"],
+                    "belief_ids": c["belief_ids"],
+                }
+                for c in result["clusters"]
+            ],
+            "noise_ids": result["noise_ids"],
+        }
+        with open(clusters_path, "w") as f:
+            json.dump(save_data, f, indent=2)
+        print(f"\nSaved to {clusters_path}", file=sys.stderr)
+
+
+def cmd_cluster_list(args):
+    """List discovered clusters from saved file."""
+    clusters_path = _get_clusters_path(args)
+    if not os.path.exists(clusters_path):
+        print(
+            "No clusters found. Run 'reasonsforge cluster discover --save' first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    with open(clusters_path) as f:
+        data = json.load(f)
+
+    min_size = getattr(args, "min_size", 0)
+    search = getattr(args, "search", None)
+
+    clusters = data["clusters"]
+    if min_size > 0:
+        clusters = [c for c in clusters if c["size"] >= min_size]
+    if search:
+        query = search.lower()
+        clusters = [
+            c
+            for c in clusters
+            if any(query in t.lower() for t in c.get("top_terms", []))
+        ]
+
+    if not clusters:
+        print("No matching clusters.", file=sys.stderr)
+        return
+
+    print(
+        f"{'Cluster':>8s}  {'Size':>5s}  {'IN':>4s}  {'OUT':>4s}  "
+        f"{'Retract%':>8s}  Top Terms"
+    )
+    print("-" * 80)
+    for c in clusters:
+        tag = f"C{c['id']}"
+        terms = ", ".join(c.get("top_terms", []))
+        print(
+            f"{tag:>8s}  {c['size']:>5d}  {c['in_count']:>4d}  "
+            f"{c['out_count']:>4d}  {c['retraction_rate']:>7.1%}  {terms}"
+        )
+
+    print(
+        f"\n{data['n_clusters']} clusters, {data['n_noise']} noise, "
+        f"{data['n_beliefs']} total",
+        file=sys.stderr,
+    )
+
+
+def cmd_cluster_extract(args):
+    """Extract a cluster's beliefs into a new reasons.db."""
+    clusters_path = _get_clusters_path(args)
+    if not os.path.exists(clusters_path):
+        print(
+            "No clusters found. Run 'reasonsforge cluster discover --save' first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    with open(clusters_path) as f:
+        data = json.load(f)
+
+    cluster_id = args.cluster_id
+    target_path = args.target
+    source_db = _get_db_path(args)
+
+    cluster = None
+    for c in data["clusters"]:
+        if c["id"] == cluster_id:
+            cluster = c
+            break
+
+    if cluster is None:
+        print(f"Error: Cluster {cluster_id} not found", file=sys.stderr)
+        sys.exit(1)
+
+    belief_ids = set(cluster["belief_ids"])
+    terms = ", ".join(cluster.get("top_terms", []))
+    print(
+        f"Extracting cluster C{cluster_id} ({cluster['size']} beliefs): {terms}",
+        file=sys.stderr,
+    )
+
+    if Path(target_path).exists():
+        print(f"Error: {target_path} already exists", file=sys.stderr)
+        sys.exit(1)
+
+    import sqlite3
+
+    from reasonsforge.api import init_db
+
+    target_dir = os.path.dirname(os.path.abspath(target_path))
+    if target_dir:
+        os.makedirs(target_dir, exist_ok=True)
+    init_db(db_path=target_path)
+
+    source = sqlite3.connect(source_db)
+    target = sqlite3.connect(target_path)
+
+    added = 0
+    for row in source.execute("SELECT id, text, truth_value, metadata_json FROM nodes"):
+        if row[0] in belief_ids:
+            target.execute(
+                "INSERT OR IGNORE INTO nodes (id, text, truth_value, metadata_json) "
+                "VALUES (?, ?, ?, ?)",
+                row,
+            )
+            added += 1
+
+    copied_justs = 0
+    for row in source.execute(
+        "SELECT node_id, antecedents_json, outlist_json, label FROM justifications"
+    ):
+        node_id, ant_json, out_json, label = row
+        if node_id not in belief_ids:
+            continue
+        antecedents = json.loads(ant_json)
+        outlist = json.loads(out_json) if out_json else []
+        if all(a in belief_ids for a in antecedents) and all(
+            o in belief_ids for o in outlist
+        ):
+            target.execute(
+                "INSERT OR IGNORE INTO justifications "
+                "(node_id, antecedents_json, outlist_json, label) VALUES (?, ?, ?, ?)",
+                row,
+            )
+            copied_justs += 1
+
+    target.commit()
+    source.close()
+    target.close()
+
+    print(
+        f"Extracted {added} beliefs, {copied_justs} justifications → {target_path}",
+        file=sys.stderr,
+    )

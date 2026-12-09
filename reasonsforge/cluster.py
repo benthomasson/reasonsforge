@@ -1,12 +1,13 @@
-"""Semantic clustering for cross-domain belief selection.
+"""Semantic clustering for belief selection and domain discovery.
 
-Embeds belief texts using sentence-transformers and clusters with KMeans
-to enable cross-cluster sampling in the derive pipeline.
+KMeans-based clustering for cross-cluster sampling in derive.
+HDBSCAN-based clustering for discovering natural topic domains.
 
 Requires: pip install 'reasonsforge[cluster]'
 """
 
 import random
+from collections import Counter
 from hashlib import sha256
 
 try:
@@ -20,6 +21,16 @@ except ImportError:
     np = None
     KMeans = None
     HAS_CLUSTER_DEPS = False
+
+try:
+    import hdbscan as _hdbscan
+    import umap as _umap
+
+    HAS_HDBSCAN = True
+except ImportError:
+    _hdbscan = None
+    _umap = None
+    HAS_HDBSCAN = False
 
 DEFAULT_MODEL = "all-MiniLM-L6-v2"
 
@@ -265,4 +276,191 @@ def list_clusters(
         "clusters": clusters,
         "n_clusters": k,
         "embedding_model": cache.model_name,
+    }
+
+
+# ---------------------------------------------------------------------------
+# HDBSCAN-based domain discovery
+# ---------------------------------------------------------------------------
+
+STOP_WORDS = {
+    "the",
+    "is",
+    "a",
+    "an",
+    "of",
+    "in",
+    "to",
+    "and",
+    "for",
+    "on",
+    "with",
+    "by",
+    "at",
+    "from",
+    "not",
+    "are",
+    "that",
+    "this",
+    "be",
+    "as",
+    "or",
+    "but",
+    "it",
+    "its",
+    "has",
+    "have",
+    "was",
+    "were",
+    "can",
+    "do",
+    "does",
+    "than",
+    "no",
+    "all",
+    "each",
+    "per",
+    "vs",
+    "when",
+    "if",
+    "more",
+    "most",
+    "may",
+    "should",
+    "must",
+    "will",
+    "between",
+    "across",
+    "through",
+    "over",
+    "under",
+    "about",
+    "into",
+    "only",
+    "both",
+    "same",
+    "other",
+    "new",
+    "one",
+    "two",
+    "three",
+}
+
+
+def _require_hdbscan():
+    if not HAS_CLUSTER_DEPS:
+        raise ImportError(
+            "sentence-transformers and scikit-learn are required. "
+            "Install with: pip install 'reasonsforge[cluster]'"
+        )
+    if not HAS_HDBSCAN:
+        raise ImportError(
+            "hdbscan and umap-learn are required for cluster discovery. "
+            "Install with: pip install 'reasonsforge[cluster]'"
+        )
+
+
+def extract_top_terms(node_ids, n=5):
+    """Extract most common meaningful terms from dashed node IDs."""
+    words = []
+    for nid in node_ids:
+        words.extend(
+            w for w in nid.split("-") if w and w not in STOP_WORDS and len(w) > 2
+        )
+    return [t[0] for t in Counter(words).most_common(n)]
+
+
+def discover_clusters(
+    db_path,
+    min_cluster_size=15,
+    min_samples=5,
+    umap_neighbors=15,
+    umap_min_dist=0.1,
+    model_name=DEFAULT_MODEL,
+):
+    """Discover natural topic clusters using HDBSCAN on belief name embeddings.
+
+    Returns:
+        {
+            "n_beliefs": int,
+            "n_clusters": int,
+            "n_noise": int,
+            "clusters": [
+                {
+                    "id": int,
+                    "size": int,
+                    "in_count": int,
+                    "out_count": int,
+                    "retraction_rate": float,
+                    "top_terms": [str],
+                    "belief_ids": [str],
+                }
+            ],
+        }
+    """
+    import sqlite3
+
+    _require_hdbscan()
+
+    model = SentenceTransformer(model_name)
+
+    db = sqlite3.connect(db_path)
+    rows = db.execute("SELECT id, text, truth_value FROM nodes").fetchall()
+    db.close()
+
+    node_ids = [r[0] for r in rows]
+    statuses = [r[2] for r in rows]
+    n = len(node_ids)
+
+    name_texts = [nid.replace("-", " ") for nid in node_ids]
+    name_vecs = model.encode(name_texts, show_progress_bar=True)
+
+    reducer = _umap.UMAP(
+        n_neighbors=umap_neighbors,
+        min_dist=umap_min_dist,
+        metric="cosine",
+        random_state=42,
+    )
+    coords = reducer.fit_transform(name_vecs)
+
+    clusterer = _hdbscan.HDBSCAN(
+        min_cluster_size=min_cluster_size,
+        min_samples=min_samples,
+        metric="euclidean",
+    )
+    labels = clusterer.fit_predict(coords)
+
+    n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
+    n_noise = int((labels == -1).sum())
+
+    clusters = []
+    for cid in sorted(set(labels)):
+        if cid == -1:
+            continue
+        mask = labels == cid
+        c_ids = [node_ids[i] for i in range(n) if mask[i]]
+        c_statuses = [statuses[i] for i in range(n) if mask[i]]
+        in_count = c_statuses.count("IN")
+        out_count = c_statuses.count("OUT")
+        clusters.append(
+            {
+                "id": int(cid),
+                "size": len(c_ids),
+                "in_count": in_count,
+                "out_count": out_count,
+                "retraction_rate": out_count / len(c_ids) if c_ids else 0,
+                "top_terms": extract_top_terms(c_ids),
+                "belief_ids": c_ids,
+            }
+        )
+
+    clusters.sort(key=lambda c: c["size"], reverse=True)
+
+    return {
+        "n_beliefs": n,
+        "n_clusters": n_clusters,
+        "n_noise": n_noise,
+        "noise_ids": [node_ids[i] for i in range(n) if labels[i] == -1],
+        "clusters": clusters,
+        "embedding_model": model_name,
     }
