@@ -470,6 +470,29 @@ def cmd_update(args):
 
     model = getattr(args, "model", None) or "claude"
 
+    from ..llm import check_model_available, model_unavailable_reason
+
+    if not check_model_available(model):
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Checking model '{model}'...", file=sys.stderr)
+    try:
+        from ..llm import invoke_sync
+
+        response = invoke_sync(
+            "Respond with just the word 'ok'.", model=model, timeout=30
+        )
+        if not response or not response.strip():
+            print(
+                f"Error: Model '{model}' returned an empty response.", file=sys.stderr
+            )
+            sys.exit(1)
+        print("  Model ready.", file=sys.stderr)
+    except Exception as e:
+        print(f"Error: Model '{model}' failed health check: {e}", file=sys.stderr)
+        sys.exit(1)
+
     report = Report(
         "code-update",
         [
@@ -719,6 +742,29 @@ def cmd_analyze(args):
             )
 
     model = getattr(args, "model", None) or "claude"
+
+    from ..llm import check_model_available, model_unavailable_reason
+
+    if not check_model_available(model):
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Checking model '{model}'...", file=sys.stderr)
+    try:
+        from ..llm import invoke_sync
+
+        response = invoke_sync(
+            "Respond with just the word 'ok'.", model=model, timeout=30
+        )
+        if not response or not response.strip():
+            print(
+                f"Error: Model '{model}' returned an empty response.", file=sys.stderr
+            )
+            sys.exit(1)
+        print("  Model ready.", file=sys.stderr)
+    except Exception as e:
+        print(f"Error: Model '{model}' failed health check: {e}", file=sys.stderr)
+        sys.exit(1)
 
     try:
         from reasonsforge.api import export_network
