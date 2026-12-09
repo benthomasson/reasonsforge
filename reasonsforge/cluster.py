@@ -420,6 +420,7 @@ def discover_clusters(
         min_dist=umap_min_dist,
         metric="cosine",
         random_state=42,
+        compatibility_layout=True,
     )
     coords = reducer.fit_transform(name_vecs)
 
