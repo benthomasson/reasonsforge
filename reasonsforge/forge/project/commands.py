@@ -271,7 +271,9 @@ def _run_topic(args, topic: Topic) -> None:
     config = _load_config()
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     print(f"Topic: [{topic.kind}] {topic.target}", file=sys.stderr)
@@ -358,7 +360,9 @@ def _explore_loop_parallel(
     config = _load_config()
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     explored = 0
@@ -1467,6 +1471,7 @@ def cmd_init(args):
         print(f"{db_path} already exists, skipping init")
 
     from ..init_cmd import write_gitignore
+
     write_gitignore(Path.cwd())
 
     from ..claude_md import write_claude_md_if_missing
@@ -1534,7 +1539,9 @@ def cmd_scan(args):
     project_dir = _get_project_dir(args)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     source = _get_source(config)
@@ -1897,7 +1904,9 @@ def cmd_explore(args):
         )
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     if max_parallel > 1 and len(valid_topics) > 1:
@@ -1982,7 +1991,9 @@ def cmd_propose_beliefs(args):
     db_path = getattr(args, "output", REASONS_DB)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     input_dir = Path("summaries")
@@ -2258,7 +2269,9 @@ def cmd_review_proposals(args):
         sys.exit(1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     project_dir = _get_project_dir(args)
@@ -2456,7 +2469,9 @@ def cmd_research(args):
     parallel = getattr(args, "parallel", 1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Determine which beliefs to research
@@ -2879,7 +2894,9 @@ def cmd_analyze_issue(args):
     proposals_output = getattr(args, "proposals_output", "proposed-beliefs.md")
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     source = _get_source(config)
@@ -3573,7 +3590,9 @@ def cmd_track(args):
     proposals_output = getattr(args, "proposals_output", "proposed-beliefs.md")
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     source = _get_source(config)
@@ -3830,7 +3849,9 @@ def cmd_derive(args):
     domain = getattr(args, "domain", None)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     if exhaust:
@@ -4072,7 +4093,9 @@ def cmd_summary(args):
     db_path = getattr(args, "output", REASONS_DB)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Read beliefs from reasons.db, sort by impact (dependents count)
@@ -4183,7 +4206,9 @@ def cmd_sprint_plan(args):
     output = getattr(args, "sprint_output", None)
 
     if not dry_run and not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Load network and compute gating analysis
@@ -4459,7 +4484,9 @@ def cmd_update(args):
     project_dir = _get_project_dir(args)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Resolve since date

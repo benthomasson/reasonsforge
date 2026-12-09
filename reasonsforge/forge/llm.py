@@ -306,6 +306,29 @@ def check_model_available(model: str) -> bool:
     return shutil.which(cmd[0]) is not None
 
 
+def model_unavailable_reason(model: str) -> str:
+    """Return a human-readable reason why a model is not available."""
+    if not model:
+        return "No model specified. Use --model to set one."
+    if model.startswith("openai:"):
+        return (
+            "openai package is not installed. "
+            "Install with: pip install 'reasonsforge[openai]'"
+        )
+    if model.startswith("api:") or model.startswith("vertex:"):
+        return (
+            f"API dependencies for '{model}' are not installed. "
+            f"Install with: pip install 'reasonsforge[llm]'"
+        )
+    if model.startswith("cursor:"):
+        return "cursor-agent CLI not found in PATH."
+    try:
+        cmd = resolve_model_cmd(model)
+        return f"'{cmd[0]}' CLI not found in PATH."
+    except ValueError:
+        return f"Unknown model '{model}'."
+
+
 async def _invoke_openai(prompt: str, model: str, timeout: int) -> str:
     """Invoke an OpenAI model via the Responses API."""
     if not _HAS_OPENAI:

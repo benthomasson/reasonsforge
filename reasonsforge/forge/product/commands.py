@@ -314,7 +314,9 @@ def _run_topic(args, topic: Topic) -> None:
     config = _load_config()
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     print(f"Topic: [{topic.kind}] {topic.target}", file=sys.stderr)
@@ -389,7 +391,9 @@ def _explore_loop_parallel(
     config = _load_config()
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     explored = 0
@@ -914,6 +918,7 @@ def cmd_init(args):
         print(f"{db_path} already exists, skipping init")
 
     from ..init_cmd import write_gitignore
+
     write_gitignore(Path.cwd())
 
     from ..claude_md import write_claude_md_if_missing
@@ -950,7 +955,9 @@ def cmd_scan(args):
     product_dir = _get_product_dir(args)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     source = _get_source(config)
@@ -1169,7 +1176,9 @@ def cmd_ingest(args):
     product_dir = _get_product_dir(args)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     docs_dir = getattr(args, "docs_dir", None)
@@ -1310,7 +1319,9 @@ def cmd_explore(args):
         )
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     if max_parallel > 1 and len(valid_topics) > 1:
@@ -1395,7 +1406,9 @@ def cmd_propose_beliefs(args):
     db_path = getattr(args, "output", REASONS_DB)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     input_dir = Path("summaries")
@@ -1638,7 +1651,9 @@ def cmd_review_proposals(args):
         sys.exit(1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     proposals = _parse_all_proposals(proposals_path.read_text())
@@ -1808,7 +1823,9 @@ def cmd_derive(args):
     domain = getattr(args, "domain", None)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     if exhaust:
@@ -2001,7 +2018,9 @@ def cmd_summary(args):
     db_path = getattr(args, "output", REASONS_DB)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Read beliefs from reasons.db, sort by impact (dependents count)
@@ -2218,7 +2237,9 @@ def cmd_update(args):
     db_path = getattr(args, "output", REASONS_DB)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Resolve since date

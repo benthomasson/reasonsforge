@@ -74,7 +74,9 @@ def stage_extract(args, domain_db: str, routing_db: str) -> int:
     timeout = getattr(args, "timeout", 600)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     domain_path = Path(domain_db)
@@ -143,7 +145,9 @@ def stage_derive(args, routing_db: str) -> int:
     timeout = getattr(args, "timeout", 600)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     routing_path = Path(routing_db)

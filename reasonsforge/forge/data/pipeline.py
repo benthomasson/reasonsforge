@@ -187,7 +187,9 @@ def stage_enrich(args, schema: Schema, profile_text: str | None = None) -> list[
     timeout = getattr(args, "timeout", 600)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     context_paths = getattr(args, "context", None) or []

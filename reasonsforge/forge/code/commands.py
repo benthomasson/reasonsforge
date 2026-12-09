@@ -341,7 +341,9 @@ def cmd_scan(args):
     timeout = getattr(args, "timeout", 300)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     print(f"Scanning {repo_path}...", file=sys.stderr)
@@ -947,7 +949,9 @@ def cmd_explore(args):
     loop_max = getattr(args, "loop", None)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     mode = getattr(args, "mode", None) or "discover"
@@ -1042,7 +1046,9 @@ def _explore_loop(args, project_dir, max_topics):
     kind_filter = getattr(args, "kind", None)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     lang = _get_lang(args, abs_repo)
@@ -1222,7 +1228,9 @@ def cmd_explain_file(args):
     file_path = args.target
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     abs_path = os.path.abspath(file_path)
@@ -1284,7 +1292,9 @@ def cmd_explain_function(args):
     file_path, symbol_name = target.rsplit(":", 1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     abs_path = os.path.abspath(file_path)
@@ -1346,7 +1356,9 @@ def cmd_explain_diff(args):
     since_last = getattr(args, "since_last", False)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     abs_repo = os.path.abspath(repo_path)
@@ -1590,7 +1602,9 @@ def cmd_walk_commits(args):
         _retract_beliefs_for_deleted_files(deleted_files, db_path, lang=lang)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     process_diffs = not getattr(args, "no_diffs", False)
@@ -1791,7 +1805,9 @@ def cmd_propose_beliefs(args):
 
     if not parse_only:
         if not check_model_available(model):
-            print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+            from ..llm import model_unavailable_reason
+
+            print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
             sys.exit(1)
 
     input_dir = Path("summaries")
@@ -2447,7 +2463,9 @@ def cmd_review_proposals(args):
         sys.exit(1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     text = proposals_path.read_text()
@@ -2907,7 +2925,9 @@ def cmd_verify(args):
     no_observe = getattr(args, "no_observe", False)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     try:
@@ -3171,7 +3191,9 @@ def cmd_verify_fix(args):
         sys.exit(1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     is_issue_mode = bool(issue_ref)
@@ -3558,7 +3580,9 @@ def cmd_research(args):
         sys.exit(1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     # Step 1: Parse review and find candidates
@@ -3761,7 +3785,9 @@ def cmd_derive(args):
     domain = getattr(args, "domain", None)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     if exhaust:
@@ -4106,7 +4132,9 @@ def _topics_prune(args, project_dir):
         sys.exit(1)
 
     if not check_model_available(model):
-        print(f"Error: Model '{model}' CLI not available", file=sys.stderr)
+        from ..llm import model_unavailable_reason
+
+        print(f"Error: {model_unavailable_reason(model)}", file=sys.stderr)
         sys.exit(1)
 
     queue = load_queue(project_dir)
