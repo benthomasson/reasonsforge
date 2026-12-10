@@ -13,6 +13,8 @@ import shutil
 import urllib.request
 import urllib.error
 
+from ..inference_logging import inference_turn, record_inference_usage
+
 try:
     import openai as _openai_mod
 
@@ -203,6 +205,9 @@ async def _invoke_ollama(prompt: str, model: str, timeout: int) -> str:
     text = data.get("response", "")
     input_tokens = data.get("prompt_eval_count", 0)
     output_tokens = data.get("eval_count", 0)
+    record_inference_usage(
+        {"prompt_eval_count": input_tokens, "eval_count": output_tokens}
+    )
     if input_tokens or output_tokens:
         _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
@@ -249,6 +254,13 @@ async def _invoke_cursor(prompt: str, model: str, timeout: int) -> str:
     usage = data.get("usage", {})
     input_tokens = usage.get("inputTokens", 0) + usage.get("cacheReadTokens", 0)
     output_tokens = usage.get("outputTokens", 0)
+    record_inference_usage(
+        {
+            "inputTokens": usage.get("inputTokens", 0),
+            "cacheReadTokens": usage.get("cacheReadTokens", 0),
+            "outputTokens": output_tokens,
+        }
+    )
     _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
 
@@ -275,6 +287,16 @@ def _parse_cli_json(output: str, model: str) -> str:
             tokens = model_stats.get("tokens", {})
             input_tokens += tokens.get("input", 0)
             output_tokens += tokens.get("candidates", 0)
+        record_inference_usage(
+            {
+                "input_tokens": input_tokens,
+                "candidate_tokens": output_tokens,
+                "models": {
+                    name: model_stats.get("tokens", {})
+                    for name, model_stats in stats.get("models", {}).items()
+                },
+            }
+        )
         _record_cost(model, input_tokens, output_tokens, 0.0)
         return text
 
@@ -287,6 +309,14 @@ def _parse_cli_json(output: str, model: str) -> str:
     )
     output_tokens = usage.get("output_tokens", 0)
     cost_usd = data.get("total_cost_usd", 0.0)
+    provider_usage = {
+        key: value
+        for key, value in usage.items()
+        if "token" in key.lower() and isinstance(value, (int, float))
+    }
+    if cost_usd:
+        provider_usage["total_cost_usd"] = cost_usd
+    record_inference_usage(provider_usage)
     _record_cost(model, input_tokens, output_tokens, cost_usd)
     return text
 
@@ -356,11 +386,34 @@ async def _invoke_openai(prompt: str, model: str, timeout: int) -> str:
                     text += part.text
     input_tokens = response.usage.input_tokens if response.usage else 0
     output_tokens = response.usage.output_tokens if response.usage else 0
+    usage = response.usage
+    if usage:
+        if hasattr(usage, "model_dump"):
+            usage_details = usage.model_dump(exclude_none=True)
+        elif isinstance(usage, dict):
+            usage_details = usage
+        else:
+            usage_details = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": getattr(usage, "total_tokens", None),
+            }
+        record_inference_usage(usage_details)
     _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
 
 
 async def invoke(
+    prompt: str, model: str = "claude", timeout: int = DEFAULT_TIMEOUT
+) -> str:
+    """Invoke a model and log the complete request/response turn locally."""
+    with inference_turn(model, prompt) as turn:
+        response = await _invoke_model(prompt, model, timeout)
+        turn.complete(response)
+        return response
+
+
+async def _invoke_model(
     prompt: str, model: str = "claude", timeout: int = DEFAULT_TIMEOUT
 ) -> str:
     """Invoke model via CLI or HTTP API.
@@ -417,6 +470,7 @@ async def invoke(
                             )
                             continue
                         return _parse_cli_json(raw, model)
+                    _parse_cli_json(raw, model)
                 except (json.JSONDecodeError, ValueError):
                     pass
             err = stderr.decode().strip()
