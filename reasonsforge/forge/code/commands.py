@@ -4501,8 +4501,11 @@ def _build_negative_issue_body(belief: dict) -> str:
     return "\n".join(lines)
 
 
-def _ensure_labels(platform: str, repo_slug: str, labels: set[str]):
-    """Create any labels that do not already exist on the repo."""
+def _ensure_labels(platform: str, repo_slug: str, labels: set[str]) -> set[str]:
+    """Create any labels that do not already exist on the repo.
+
+    Returns the set of labels that are available (already existed or were created).
+    """
     if platform == "github":
         result = subprocess.run(
             [
@@ -4523,8 +4526,9 @@ def _ensure_labels(platform: str, repo_slug: str, labels: set[str]):
             existing = {lbl["name"] for lbl in json.loads(result.stdout)}
         else:
             existing = set()
+        available = existing & labels
         for label in labels - existing:
-            subprocess.run(
+            cr = subprocess.run(
                 [
                     "gh",
                     "label",
@@ -4540,7 +4544,13 @@ def _ensure_labels(platform: str, repo_slug: str, labels: set[str]):
                 capture_output=True,
                 text=True,
             )
-            print(f"  Created label: {label}", file=sys.stderr)
+            if cr.returncode == 0:
+                available.add(label)
+                print(f"  Created label: {label}", file=sys.stderr)
+            else:
+                print(f"  Could not create label: {label} (skipping)", file=sys.stderr)
+        return available
+    return labels
 
 
 def _create_issue(
@@ -4865,9 +4875,10 @@ def cmd_file_issues(args):
         remaining = confirmed
 
     # Ensure labels exist
+    available_labels: set[str] = set()
     if not dry_run and remaining:
         all_labels = {f"reasons-{c['type']}" for c in remaining} | set(labels)
-        _ensure_labels(platform, repo_slug, all_labels)
+        available_labels = _ensure_labels(platform, repo_slug, all_labels)
 
     # File issues
     filed = []
@@ -4875,7 +4886,7 @@ def cmd_file_issues(args):
 
     for candidate in sorted(remaining, key=lambda c: c["id"]):
         ctype = candidate["type"]
-        issue_labels = [f"reasons-{ctype}"] + labels
+        issue_labels = [l for l in [f"reasons-{ctype}"] + labels if l in available_labels]
         title = f"[{candidate['id']}] {candidate['text'][:80]}"
 
         if ctype == "gate":
