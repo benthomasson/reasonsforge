@@ -400,7 +400,7 @@ def cmd_cluster_batch_derive(args):
     model = getattr(args, "model", "claude")
     rounds = getattr(args, "rounds", 3)
     max_derive_rounds = getattr(args, "max_derive_rounds", 10)
-    workers = getattr(args, "workers", 4)
+    workers_arg = getattr(args, "workers", 4)
     min_size = getattr(args, "min_size", 15)
     max_size = getattr(args, "max_size", None)
     work_dir = os.path.abspath(getattr(args, "work_dir", None) or "cluster-work")
@@ -420,6 +420,8 @@ def cmd_cluster_batch_derive(args):
     if not clusters:
         print("No clusters match the size criteria.", file=sys.stderr)
         return
+
+    workers = len(clusters) if workers_arg == 0 else workers_arg
 
     limit_note = f", limited to {limit}" if limit and limit < matched else ""
     print("=== Cluster Batch Derive ===", file=sys.stderr)

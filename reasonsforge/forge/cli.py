@@ -1591,7 +1591,7 @@ def register_forge_type_commands(parent_subparsers):
         "--workers",
         type=int,
         default=4,
-        help="Number of parallel workers (default: 4)",
+        help="Number of parallel workers (default: 4, 0 = one per cluster)",
     )
     cls.add_argument(
         "--min-size",
