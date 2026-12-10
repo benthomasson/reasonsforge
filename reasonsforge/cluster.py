@@ -405,11 +405,11 @@ def discover_clusters(
     model = SentenceTransformer(model_name)
 
     db = sqlite3.connect(db_path)
-    rows = db.execute("SELECT id, text, truth_value FROM nodes").fetchall()
+    rows = db.execute("SELECT id, truth_value FROM nodes").fetchall()
     db.close()
 
     node_ids = [r[0] for r in rows]
-    statuses = [r[2] for r in rows]
+    statuses = [r[1] for r in rows]
     n = len(node_ids)
 
     name_texts = [nid.replace("-", " ") for nid in node_ids]

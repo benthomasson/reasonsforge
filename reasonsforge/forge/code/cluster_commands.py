@@ -207,7 +207,6 @@ def cmd_cluster_extract(args):
         print(f"Error: Cluster {cluster_id} not found", file=sys.stderr)
         sys.exit(1)
 
-    belief_ids = set(cluster["belief_ids"])
     terms = ", ".join(cluster.get("top_terms", []))
     print(
         f"Extracting cluster C{cluster_id} ({cluster['size']} beliefs): {terms}",
@@ -218,55 +217,8 @@ def cmd_cluster_extract(args):
         print(f"Error: {target_path} already exists", file=sys.stderr)
         sys.exit(1)
 
-    import sqlite3
-
-    from reasonsforge.api import init_db
-
-    target_dir = os.path.dirname(os.path.abspath(target_path))
-    if target_dir:
-        os.makedirs(target_dir, exist_ok=True)
-    init_db(db_path=target_path)
-
-    source = sqlite3.connect(source_db)
-    target = sqlite3.connect(target_path)
-
-    added = 0
-    for row in source.execute("SELECT id, text, truth_value, metadata_json FROM nodes"):
-        if row[0] in belief_ids:
-            target.execute(
-                "INSERT OR IGNORE INTO nodes (id, text, truth_value, metadata_json) "
-                "VALUES (?, ?, ?, ?)",
-                row,
-            )
-            added += 1
-
-    copied_justs = 0
-    for row in source.execute(
-        "SELECT node_id, antecedents_json, outlist_json, label FROM justifications"
-    ):
-        node_id, ant_json, out_json, label = row
-        if node_id not in belief_ids:
-            continue
-        antecedents = json.loads(ant_json)
-        outlist = json.loads(out_json) if out_json else []
-        if all(a in belief_ids for a in antecedents) and all(
-            o in belief_ids for o in outlist
-        ):
-            target.execute(
-                "INSERT OR IGNORE INTO justifications "
-                "(node_id, antecedents_json, outlist_json, label) VALUES (?, ?, ?, ?)",
-                row,
-            )
-            copied_justs += 1
-
-    target.commit()
-    source.close()
-    target.close()
-
-    print(
-        f"Extracted {added} beliefs, {copied_justs} justifications → {target_path}",
-        file=sys.stderr,
-    )
+    _extract_cluster(source_db, cluster, target_path)
+    print(f"  → {target_path}", file=sys.stderr)
 
 
 def cmd_cluster_derive(args):
