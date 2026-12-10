@@ -2,10 +2,12 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 from argparse import Namespace
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 
@@ -20,9 +22,11 @@ def cmd_cluster(args):
         cmd_cluster_extract(args)
     elif action == "derive":
         cmd_cluster_derive(args)
+    elif action == "batch-derive":
+        cmd_cluster_batch_derive(args)
     else:
         print(
-            "Usage: reasonsforge cluster {discover,list,extract,derive}",
+            "Usage: reasonsforge cluster {discover,list,extract,derive,batch-derive}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -344,6 +348,178 @@ def cmd_cluster_derive(args):
     else:
         with tempfile.TemporaryDirectory(prefix=f"cluster-C{cluster_id}-") as tmp:
             _run_derive(tmp)
+
+
+def _run_cluster_derive_subprocess(
+    cluster_id, db_path, model, rounds, max_derive_rounds, work_dir
+):
+    """Run a single cluster derive as a subprocess. Returns (cluster_id, result_dict)."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "reasonsforge",
+        "cluster",
+        "derive",
+        str(cluster_id),
+        "--db",
+        db_path,
+        "--model",
+        model,
+        "--rounds",
+        str(rounds),
+        "--max-derive-rounds",
+        str(max_derive_rounds),
+        "--work-dir",
+        work_dir,
+    ]
+    t0 = time.monotonic()
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    elapsed = time.monotonic() - t0
+    return {
+        "cluster_id": cluster_id,
+        "returncode": proc.returncode,
+        "elapsed": elapsed,
+        "stderr": proc.stderr,
+    }
+
+
+def cmd_cluster_batch_derive(args):
+    """Run derive-review-repair on multiple clusters in parallel."""
+    clusters_path = _get_clusters_path(args)
+    if not os.path.exists(clusters_path):
+        print(
+            "No clusters found. Run 'reasonsforge cluster discover --save' first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    with open(clusters_path) as f:
+        data = json.load(f)
+
+    source_db = os.path.abspath(_get_db_path(args))
+    model = getattr(args, "model", "claude")
+    rounds = getattr(args, "rounds", 3)
+    max_derive_rounds = getattr(args, "max_derive_rounds", 10)
+    workers = getattr(args, "workers", 4)
+    min_size = getattr(args, "min_size", 15)
+    max_size = getattr(args, "max_size", None)
+    work_dir = os.path.abspath(getattr(args, "work_dir", None) or "cluster-work")
+    dry_run = getattr(args, "dry_run", False)
+
+    clusters = [c for c in data["clusters"] if c["size"] >= min_size]
+    if max_size:
+        clusters = [c for c in clusters if c["size"] <= max_size]
+
+    clusters.sort(key=lambda c: c["size"])
+
+    if not clusters:
+        print("No clusters match the size criteria.", file=sys.stderr)
+        return
+
+    print("=== Cluster Batch Derive ===", file=sys.stderr)
+    print(
+        f"Clusters: {len(clusters)} (size {min_size}-{max_size or 'unlimited'})",
+        file=sys.stderr,
+    )
+    print(f"Workers: {workers}", file=sys.stderr)
+    print(f"Model: {model}", file=sys.stderr)
+    print(f"Rounds: {rounds}", file=sys.stderr)
+    print(f"Work dir: {work_dir}", file=sys.stderr)
+    total_beliefs = sum(c["size"] for c in clusters)
+    print(f"Total beliefs: {total_beliefs}", file=sys.stderr)
+    print(file=sys.stderr)
+
+    if dry_run:
+        print(
+            f"{'Cluster':>8s}  {'Size':>5s}  {'Retract%':>8s}  Top Terms",
+            file=sys.stderr,
+        )
+        print("-" * 70, file=sys.stderr)
+        for c in clusters:
+            tag = f"C{c['id']}"
+            terms = ", ".join(c.get("top_terms", []))
+            print(
+                f"{tag:>8s}  {c['size']:>5d}  {c['retraction_rate']:>7.1%}  {terms}",
+                file=sys.stderr,
+            )
+        print(
+            f"\nDry run — {len(clusters)} clusters would be processed.", file=sys.stderr
+        )
+        return
+
+    os.makedirs(work_dir, exist_ok=True)
+
+    t0 = time.monotonic()
+    succeeded = 0
+    failed = 0
+    total_imported = 0
+
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        futures = {}
+        for c in clusters:
+            cid = c["id"]
+            cluster_work = os.path.join(work_dir, f"C{cid}")
+            future = pool.submit(
+                _run_cluster_derive_subprocess,
+                cid,
+                source_db,
+                model,
+                rounds,
+                max_derive_rounds,
+                cluster_work,
+            )
+            futures[future] = c
+
+        for future in as_completed(futures):
+            c = futures[future]
+            cid = c["id"]
+            terms = ", ".join(c.get("top_terms", []))
+            try:
+                result = future.result()
+                elapsed_str = _fmt_duration(result["elapsed"])
+                if result["returncode"] == 0:
+                    succeeded += 1
+                    imported = _parse_imported_count(result["stderr"])
+                    total_imported += imported
+                    print(
+                        f"  C{cid} OK ({c['size']} beliefs, "
+                        f"{imported} imported, {elapsed_str}): {terms}",
+                        file=sys.stderr,
+                    )
+                else:
+                    failed += 1
+                    last_line = (
+                        result["stderr"].strip().split("\n")[-1]
+                        if result["stderr"]
+                        else "unknown error"
+                    )
+                    print(
+                        f"  C{cid} FAILED ({c['size']} beliefs, {elapsed_str}): {last_line}",
+                        file=sys.stderr,
+                    )
+            except Exception as e:
+                failed += 1
+                print(f"  C{cid} ERROR: {e}", file=sys.stderr)
+
+    total_elapsed = time.monotonic() - t0
+    print(file=sys.stderr)
+    print("=== Batch Derive Complete ===", file=sys.stderr)
+    print(f"Succeeded: {succeeded}/{len(clusters)}", file=sys.stderr)
+    if failed:
+        print(f"Failed: {failed}", file=sys.stderr)
+    print(f"Total imported: {total_imported} new beliefs", file=sys.stderr)
+    print(f"Duration: {_fmt_duration(total_elapsed)}", file=sys.stderr)
+
+
+def _parse_imported_count(stderr_text):
+    """Parse 'Imported: N new beliefs' from cluster derive stderr output."""
+    for line in stderr_text.split("\n"):
+        if "Imported:" in line and "new beliefs" in line:
+            try:
+                return int(line.split("Imported:")[1].split("new")[0].strip())
+            except (ValueError, IndexError):
+                pass
+    return 0
 
 
 def _extract_cluster(source_db, cluster, target_path):

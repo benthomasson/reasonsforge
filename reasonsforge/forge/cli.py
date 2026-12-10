@@ -1572,6 +1572,55 @@ def register_forge_type_commands(parent_subparsers):
         help="Directory for extracted cluster db (default: temp dir, auto-cleaned)",
     )
 
+    cls = cluster_sub.add_parser(
+        "batch-derive",
+        help="Run derive-review-repair on multiple clusters in parallel",
+    )
+    cls.add_argument("--db", default="reasons.db", help="Source reasons.db")
+    cls.add_argument("--model", default="claude", help="LLM model for derive")
+    cls.add_argument(
+        "--rounds", type=int, default=3, help="Convergence loop rounds (default: 3)"
+    )
+    cls.add_argument(
+        "--max-derive-rounds",
+        type=int,
+        default=10,
+        help="Max derive sub-rounds per cycle (default: 10)",
+    )
+    cls.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Number of parallel workers (default: 4)",
+    )
+    cls.add_argument(
+        "--min-size",
+        type=int,
+        default=15,
+        help="Minimum cluster size to process (default: 15)",
+    )
+    cls.add_argument(
+        "--max-size",
+        type=int,
+        default=None,
+        help="Maximum cluster size to process (default: unlimited)",
+    )
+    cls.add_argument(
+        "--work-dir",
+        default=None,
+        help="Base directory for cluster work dirs (default: cluster-work/)",
+    )
+    cls.add_argument(
+        "--clusters-file",
+        default=None,
+        help="Path to clusters.json (default: clusters.json next to db)",
+    )
+    cls.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List clusters that would be processed without running derive",
+    )
+
     # run — sandbox wrapper (Phase 3)
     p = parent_subparsers.add_parser("run", help="Run a forge in a sandbox environment")
     p.add_argument(
