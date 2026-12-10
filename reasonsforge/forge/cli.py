@@ -1536,6 +1536,11 @@ def register_forge_type_commands(parent_subparsers):
         default=None,
         help="Path to clusters.json (default: clusters.json next to db)",
     )
+    cls.add_argument(
+        "--work-dir",
+        default=None,
+        help="Directory for extracted cluster db (default: temp dir, auto-cleaned)",
+    )
 
     # run — sandbox wrapper (Phase 3)
     p = parent_subparsers.add_parser("run", help="Run a forge in a sandbox environment")

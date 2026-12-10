@@ -319,18 +319,22 @@ def cmd_cluster_assemble(args):
     print(f"Rounds: {rounds}", file=sys.stderr)
     print(file=sys.stderr)
 
+    work_dir = getattr(args, "work_dir", None)
     original_dir = os.getcwd()
 
-    with tempfile.TemporaryDirectory(prefix=f"cluster-C{cluster_id}-") as tmp_dir:
-        tmp_db = os.path.join(tmp_dir, "reasons.db")
+    def _run_assemble(work):
+        work_db = os.path.join(work, "reasons.db")
 
-        # Step 1: Extract
-        print("Step 1/3: Extracting cluster...", file=sys.stderr)
-        _extract_cluster(source_db, cluster, tmp_db)
+        # Step 1: Extract (skip if work dir already has a reasons.db)
+        if Path(work_db).exists():
+            print("Step 1/3: Using existing reasons.db in work dir", file=sys.stderr)
+        else:
+            print("Step 1/3: Extracting cluster...", file=sys.stderr)
+            _extract_cluster(source_db, cluster, work_db)
 
         # Step 2: Derive-review-repair
         print("Step 2/3: Running derive-review-repair...", file=sys.stderr)
-        os.chdir(tmp_dir)
+        os.chdir(work)
         try:
             drr_args = Namespace(
                 model=model,
@@ -363,8 +367,8 @@ def cmd_cluster_assemble(args):
 
         # Step 3: Export and merge back
         print("Step 3/3: Merging results back...", file=sys.stderr)
-        export_path = os.path.join(tmp_dir, "network.json")
-        export_data = api.export_network(db_path=tmp_db)
+        export_path = os.path.join(work, "network.json")
+        export_data = api.export_network(db_path=work_db)
         Path(export_path).write_text(json.dumps(export_data, indent=2))
 
         result = api.import_json(export_path, db_path=source_db, only_new=True)
@@ -378,6 +382,15 @@ def cmd_cluster_assemble(args):
         print(f"Skipped: {skipped} existing beliefs", file=sys.stderr)
         if nogoods:
             print(f"Nogoods: {nogoods}", file=sys.stderr)
+
+    if work_dir:
+        work = os.path.abspath(work_dir)
+        os.makedirs(work, exist_ok=True)
+        print(f"Work dir: {work}", file=sys.stderr)
+        _run_assemble(work)
+    else:
+        with tempfile.TemporaryDirectory(prefix=f"cluster-C{cluster_id}-") as tmp:
+            _run_assemble(tmp)
 
 
 def _extract_cluster(source_db, cluster, target_path):
