@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 from argparse import Namespace
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 
@@ -20,9 +21,11 @@ def cmd_cluster(args):
         cmd_cluster_extract(args)
     elif action == "derive":
         cmd_cluster_derive(args)
+    elif action == "batch-derive":
+        cmd_cluster_batch_derive(args)
     else:
         print(
-            "Usage: reasonsforge cluster {discover,list,extract,derive}",
+            "Usage: reasonsforge cluster {discover,list,extract,derive,batch-derive}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -273,20 +276,33 @@ def cmd_cluster_derive(args):
     print(file=sys.stderr)
 
     work_dir = getattr(args, "work_dir", None)
+    no_merge = getattr(args, "no_merge", False)
+
+    if no_merge and not work_dir:
+        print(
+            "Error: --no-merge requires --work-dir (temp dir would be deleted)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     original_dir = os.getcwd()
 
     def _run_derive(work):
         work_db = os.path.join(work, "reasons.db")
+        step_total = "2" if no_merge else "3"
 
         # Step 1: Extract (skip if work dir already has a reasons.db)
         if Path(work_db).exists():
-            print("Step 1/3: Using existing reasons.db in work dir", file=sys.stderr)
+            print(
+                f"Step 1/{step_total}: Using existing reasons.db in work dir",
+                file=sys.stderr,
+            )
         else:
-            print("Step 1/3: Extracting cluster...", file=sys.stderr)
+            print(f"Step 1/{step_total}: Extracting cluster...", file=sys.stderr)
             _extract_cluster(source_db, cluster, work_db)
 
         # Step 2: Derive-review-repair
-        print("Step 2/3: Running derive-review-repair...", file=sys.stderr)
+        print(f"Step 2/{step_total}: Running derive-review-repair...", file=sys.stderr)
         os.chdir(work)
         try:
             drr_args = Namespace(
@@ -318,6 +334,14 @@ def cmd_cluster_derive(args):
             print("No derivations found. Nothing to merge.", file=sys.stderr)
             return
 
+        if no_merge:
+            # Export for later merge but don't import into source
+            export_path = os.path.join(work, "network.json")
+            export_data = api.export_network(db_path=work_db)
+            Path(export_path).write_text(json.dumps(export_data, indent=2))
+            print(f"Exported to {export_path} (merge deferred)", file=sys.stderr)
+            return
+
         # Step 3: Export and merge back
         print("Step 3/3: Merging results back...", file=sys.stderr)
         export_path = os.path.join(work, "network.json")
@@ -344,6 +368,195 @@ def cmd_cluster_derive(args):
     else:
         with tempfile.TemporaryDirectory(prefix=f"cluster-C{cluster_id}-") as tmp:
             _run_derive(tmp)
+
+
+def _derive_cluster_worker(
+    cluster_id, source_db, cluster_data, model, rounds, max_derive_rounds, work_dir
+):
+    """Run extract-derive-export for one cluster. Runs in its own process."""
+    from reasonsforge import api
+    from reasonsforge.forge.pipeline import _run_convergence_loop
+
+    os.makedirs(work_dir, exist_ok=True)
+    work_db = os.path.join(work_dir, "reasons.db")
+    terms = ", ".join(cluster_data.get("top_terms", []))
+
+    t0 = time.monotonic()
+
+    if not Path(work_db).exists():
+        _extract_cluster(source_db, cluster_data, work_db)
+
+    os.chdir(work_dir)
+    drr_args = Namespace(
+        model=model,
+        max_derive_rounds=max_derive_rounds,
+        timeout=600,
+        domain=f"Cluster C{cluster_id}: {terms}",
+        namespace=None,
+        search_rounds=0,
+        verify_dedup=True,
+    )
+    summary = _run_convergence_loop(drr_args, rounds)
+
+    if summary["total_derived"] > 0:
+        export_path = os.path.join(work_dir, "network.json")
+        export_data = api.export_network(db_path=work_db)
+        Path(export_path).write_text(json.dumps(export_data, indent=2))
+
+    elapsed = time.monotonic() - t0
+    return {
+        "cluster_id": cluster_id,
+        "elapsed": elapsed,
+        "total_derived": summary["total_derived"],
+        "converged": summary["converged"],
+        "work_dir": work_dir,
+    }
+
+
+def cmd_cluster_batch_derive(args):
+    """Run derive-review-repair on multiple clusters in parallel."""
+    clusters_path = _get_clusters_path(args)
+    if not os.path.exists(clusters_path):
+        print(
+            "No clusters found. Run 'reasonsforge cluster discover --save' first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    with open(clusters_path) as f:
+        data = json.load(f)
+
+    source_db = os.path.abspath(_get_db_path(args))
+    model = getattr(args, "model", "claude")
+    rounds = getattr(args, "rounds", 3)
+    max_derive_rounds = getattr(args, "max_derive_rounds", 10)
+    workers_arg = getattr(args, "workers", 4)
+    min_size = getattr(args, "min_size", 15)
+    max_size = getattr(args, "max_size", None)
+    work_dir = os.path.abspath(getattr(args, "work_dir", None) or "cluster-work")
+    dry_run = getattr(args, "dry_run", False)
+
+    clusters = [c for c in data["clusters"] if c["size"] >= min_size]
+    if max_size:
+        clusters = [c for c in clusters if c["size"] <= max_size]
+
+    clusters.sort(key=lambda c: c["size"])
+
+    limit = getattr(args, "limit", None)
+    matched = len(clusters)
+    if limit and limit < len(clusters):
+        clusters = clusters[:limit]
+
+    if not clusters:
+        print("No clusters match the size criteria.", file=sys.stderr)
+        return
+
+    workers = len(clusters) if workers_arg == 0 else workers_arg
+
+    limit_note = f", limited to {limit}" if limit and limit < matched else ""
+    print("=== Cluster Batch Derive ===", file=sys.stderr)
+    print(
+        f"Clusters: {len(clusters)} of {matched} matched"
+        f" (size {min_size}-{max_size or 'unlimited'}{limit_note})",
+        file=sys.stderr,
+    )
+    print(f"Workers: {workers}", file=sys.stderr)
+    print(f"Model: {model}", file=sys.stderr)
+    print(f"Rounds: {rounds}", file=sys.stderr)
+    print(f"Work dir: {work_dir}", file=sys.stderr)
+    total_beliefs = sum(c["size"] for c in clusters)
+    print(f"Total beliefs: {total_beliefs}", file=sys.stderr)
+    print(file=sys.stderr)
+
+    if dry_run:
+        print(
+            f"{'Cluster':>8s}  {'Size':>5s}  {'Retract%':>8s}  Top Terms",
+            file=sys.stderr,
+        )
+        print("-" * 70, file=sys.stderr)
+        for c in clusters:
+            tag = f"C{c['id']}"
+            terms = ", ".join(c.get("top_terms", []))
+            print(
+                f"{tag:>8s}  {c['size']:>5d}  {c.get('retraction_rate', 0):>7.1%}  {terms}",
+                file=sys.stderr,
+            )
+        print(
+            f"\nDry run — {len(clusters)} clusters would be processed.", file=sys.stderr
+        )
+        return
+
+    os.makedirs(work_dir, exist_ok=True)
+
+    t0 = time.monotonic()
+    succeeded = 0
+    failed = 0
+    completed_work_dirs = []
+
+    # Phase 1: Parallel derive (each process gets its own cwd and db)
+    print("Phase 1: Parallel derive-review-repair...", file=sys.stderr)
+    print(file=sys.stderr)
+
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        futures = {}
+        for c in clusters:
+            cid = c["id"]
+            cluster_work = os.path.join(work_dir, f"C{cid}")
+            future = pool.submit(
+                _derive_cluster_worker,
+                cid,
+                source_db,
+                c,
+                model,
+                rounds,
+                max_derive_rounds,
+                cluster_work,
+            )
+            futures[future] = c
+
+        for future in as_completed(futures):
+            c = futures[future]
+            cid = c["id"]
+            terms = ", ".join(c.get("top_terms", []))
+            try:
+                result = future.result()
+                elapsed_str = _fmt_duration(result["elapsed"])
+                succeeded += 1
+                completed_work_dirs.append(result["work_dir"])
+                derived = result["total_derived"]
+                print(
+                    f"  C{cid} OK ({c['size']} beliefs, "
+                    f"{derived} derived, {elapsed_str}): {terms}",
+                    file=sys.stderr,
+                )
+            except Exception as e:
+                failed += 1
+                print(f"  C{cid} FAILED: {e}", file=sys.stderr)
+
+    # Phase 2: Sequential merge (single writer — no SQLite contention)
+    from reasonsforge import api
+
+    print(file=sys.stderr)
+    print("Phase 2: Sequential merge...", file=sys.stderr)
+    total_imported = 0
+    for wd in completed_work_dirs:
+        network_path = os.path.join(wd, "network.json")
+        if not os.path.exists(network_path):
+            continue
+        result = api.import_json(network_path, db_path=source_db, only_new=True)
+        imported = result.get("nodes_imported", 0)
+        total_imported += imported
+        cluster_name = os.path.basename(wd)
+        print(f"  {cluster_name}: {imported} new beliefs", file=sys.stderr)
+
+    total_elapsed = time.monotonic() - t0
+    print(file=sys.stderr)
+    print("=== Batch Derive Complete ===", file=sys.stderr)
+    print(f"Succeeded: {succeeded}/{len(clusters)}", file=sys.stderr)
+    if failed:
+        print(f"Failed: {failed}", file=sys.stderr)
+    print(f"Total imported: {total_imported} new beliefs", file=sys.stderr)
+    print(f"Duration: {_fmt_duration(total_elapsed)}", file=sys.stderr)
 
 
 def _extract_cluster(source_db, cluster, target_path):
