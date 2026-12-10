@@ -18,11 +18,11 @@ def cmd_cluster(args):
         cmd_cluster_list(args)
     elif action == "extract":
         cmd_cluster_extract(args)
-    elif action == "assemble":
-        cmd_cluster_assemble(args)
+    elif action == "derive":
+        cmd_cluster_derive(args)
     else:
         print(
-            "Usage: reasonsforge cluster {discover,list,extract,assemble}",
+            "Usage: reasonsforge cluster {discover,list,extract,derive}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -269,7 +269,7 @@ def cmd_cluster_extract(args):
     )
 
 
-def cmd_cluster_assemble(args):
+def cmd_cluster_derive(args):
     """Extract a cluster, run derive-review-repair, and merge results back."""
     from reasonsforge import api
     from reasonsforge.forge.llm import check_model_available
@@ -308,7 +308,7 @@ def cmd_cluster_assemble(args):
 
     terms = ", ".join(cluster.get("top_terms", []))
     print(
-        f"=== Cluster Assemble: C{cluster_id} ===",
+        f"=== Cluster Derive: C{cluster_id} ===",
         file=sys.stderr,
     )
     print(
@@ -322,7 +322,7 @@ def cmd_cluster_assemble(args):
     work_dir = getattr(args, "work_dir", None)
     original_dir = os.getcwd()
 
-    def _run_assemble(work):
+    def _run_derive(work):
         work_db = os.path.join(work, "reasons.db")
 
         # Step 1: Extract (skip if work dir already has a reasons.db)
@@ -377,7 +377,7 @@ def cmd_cluster_assemble(args):
         nogoods = result.get("nogoods_imported", 0)
 
         print(file=sys.stderr)
-        print(f"=== Assemble Complete: C{cluster_id} ===", file=sys.stderr)
+        print(f"=== Cluster Derive Complete: C{cluster_id} ===", file=sys.stderr)
         print(f"Imported: {imported} new beliefs", file=sys.stderr)
         print(f"Skipped: {skipped} existing beliefs", file=sys.stderr)
         if nogoods:
@@ -387,10 +387,10 @@ def cmd_cluster_assemble(args):
         work = os.path.abspath(work_dir)
         os.makedirs(work, exist_ok=True)
         print(f"Work dir: {work}", file=sys.stderr)
-        _run_assemble(work)
+        _run_derive(work)
     else:
         with tempfile.TemporaryDirectory(prefix=f"cluster-C{cluster_id}-") as tmp:
-            _run_assemble(tmp)
+            _run_derive(tmp)
 
 
 def _extract_cluster(source_db, cluster, target_path):

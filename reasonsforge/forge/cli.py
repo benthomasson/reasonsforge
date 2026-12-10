@@ -1516,10 +1516,10 @@ def register_forge_type_commands(parent_subparsers):
     )
 
     cls = cluster_sub.add_parser(
-        "assemble",
+        "derive",
         help="Extract cluster, run derive-review-repair, merge results back",
     )
-    cls.add_argument("cluster_id", type=int, help="Cluster ID to assemble")
+    cls.add_argument("cluster_id", type=int, help="Cluster ID to derive")
     cls.add_argument("--db", default="reasons.db", help="Source reasons.db")
     cls.add_argument("--model", default="claude", help="LLM model for derive")
     cls.add_argument(
