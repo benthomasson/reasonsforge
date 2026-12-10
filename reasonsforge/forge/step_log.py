@@ -7,8 +7,9 @@ directory, matching the per-step cost reports in costs/.
 from __future__ import annotations
 
 import sys
+import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -18,18 +19,33 @@ class _TeeWriter:
     def __init__(self, original, log_file):
         self._original = original
         self._log_file = log_file
+        self._at_line_start = True
+        self._log_lock = threading.Lock()
 
     def write(self, data):
         self._original.write(data)
         try:
-            self._log_file.write(data)
+            with self._log_lock:
+                for line_part in data.splitlines(keepends=True):
+                    if self._at_line_start and line_part:
+                        timestamp = datetime.now(timezone.utc).isoformat(
+                            timespec="milliseconds"
+                        )
+                        self._log_file.write(f"[{timestamp}] ")
+                    self._log_file.write(line_part)
+                    if line_part.endswith(("\n", "\r")):
+                        self._at_line_start = True
+                    elif line_part:
+                        self._at_line_start = False
         except Exception:
             pass
+        return len(data)
 
     def flush(self):
         self._original.flush()
         try:
-            self._log_file.flush()
+            with self._log_lock:
+                self._log_file.flush()
         except Exception:
             pass
 
@@ -51,7 +67,7 @@ def step_log(
         with step_log("logs/", "analyze", "explore", round_number=1):
             step_fn()
 
-    Creates files like ``logs/2026-08-13T142300-analyze-explore.log``.
+    Creates files like ``logs/2026-08-13T142300+0000-analyze-explore.log``.
     """
     logs_path = Path(logs_dir)
     try:
@@ -60,8 +76,9 @@ def step_log(
         yield
         return
 
-    ts = datetime.now()
-    ts_file = ts.isoformat(timespec="seconds").replace(":", "")
+    ts = datetime.now(timezone.utc)
+    ts_iso = ts.isoformat(timespec="seconds")
+    ts_file = ts_iso.replace(":", "")
     filename = f"{ts_file}-{pipeline}-{step_key}.log"
     log_path = logs_path / filename
 
@@ -74,7 +91,7 @@ def step_log(
     header = f"=== {pipeline} / {step_key}"
     if round_number is not None:
         header += f" (round {round_number})"
-    header += f" — {ts.isoformat(timespec='seconds')} ===\n"
+    header += f" — {ts_iso} ===\n"
     log_file.write(header)
 
     original_stderr = sys.stderr

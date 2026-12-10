@@ -221,6 +221,15 @@ reasonsforge forge meta update
 | `forge derive-review-repair` | Convergence loop |
 | `forge index-sources` | Build FTS5 search index |
 
+### Inference Logs
+
+Model calls append lifecycle, duration, status, and provider usage metrics to
+`logs/inference.log`. The corresponding full prompt and response (or error)
+are recorded in `logs/turn.log` as JSONL. These logs can contain source code
+and model output; both log files are ignored by git. Set
+`REASONSFORGE_LOGS_DIR` to use a different directory. Pipeline step logs also
+prefix each captured stderr line with a UTC timestamp.
+
 ## Tests
 
 ```bash
