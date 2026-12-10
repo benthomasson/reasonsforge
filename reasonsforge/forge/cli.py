@@ -1571,6 +1571,11 @@ def register_forge_type_commands(parent_subparsers):
         default=None,
         help="Directory for extracted cluster db (default: temp dir, auto-cleaned)",
     )
+    cls.add_argument(
+        "--no-merge",
+        action="store_true",
+        help="Export network.json but skip merging back into source db",
+    )
 
     cls = cluster_sub.add_parser(
         "batch-derive",

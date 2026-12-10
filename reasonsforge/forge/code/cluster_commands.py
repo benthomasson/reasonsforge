@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 from argparse import Namespace
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 
@@ -277,20 +277,25 @@ def cmd_cluster_derive(args):
     print(file=sys.stderr)
 
     work_dir = getattr(args, "work_dir", None)
+    no_merge = getattr(args, "no_merge", False)
     original_dir = os.getcwd()
 
     def _run_derive(work):
         work_db = os.path.join(work, "reasons.db")
+        step_total = "2" if no_merge else "3"
 
         # Step 1: Extract (skip if work dir already has a reasons.db)
         if Path(work_db).exists():
-            print("Step 1/3: Using existing reasons.db in work dir", file=sys.stderr)
+            print(
+                f"Step 1/{step_total}: Using existing reasons.db in work dir",
+                file=sys.stderr,
+            )
         else:
-            print("Step 1/3: Extracting cluster...", file=sys.stderr)
+            print(f"Step 1/{step_total}: Extracting cluster...", file=sys.stderr)
             _extract_cluster(source_db, cluster, work_db)
 
         # Step 2: Derive-review-repair
-        print("Step 2/3: Running derive-review-repair...", file=sys.stderr)
+        print(f"Step 2/{step_total}: Running derive-review-repair...", file=sys.stderr)
         os.chdir(work)
         try:
             drr_args = Namespace(
@@ -320,6 +325,14 @@ def cmd_cluster_derive(args):
 
         if summary["total_derived"] == 0:
             print("No derivations found. Nothing to merge.", file=sys.stderr)
+            return
+
+        if no_merge:
+            # Export for later merge but don't import into source
+            export_path = os.path.join(work, "network.json")
+            export_data = api.export_network(db_path=work_db)
+            Path(export_path).write_text(json.dumps(export_data, indent=2))
+            print(f"Exported to {export_path} (merge deferred)", file=sys.stderr)
             return
 
         # Step 3: Export and merge back
@@ -353,7 +366,7 @@ def cmd_cluster_derive(args):
 def _run_cluster_derive_subprocess(
     cluster_id, db_path, model, rounds, max_derive_rounds, work_dir
 ):
-    """Run a single cluster derive as a subprocess. Returns (cluster_id, result_dict)."""
+    """Run a single cluster derive as a subprocess (no merge). Returns result dict."""
     cmd = [
         sys.executable,
         "-m",
@@ -371,6 +384,7 @@ def _run_cluster_derive_subprocess(
         str(max_derive_rounds),
         "--work-dir",
         work_dir,
+        "--no-merge",
     ]
     t0 = time.monotonic()
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -380,6 +394,7 @@ def _run_cluster_derive_subprocess(
         "returncode": proc.returncode,
         "elapsed": elapsed,
         "stderr": proc.stderr,
+        "work_dir": work_dir,
     }
 
 
@@ -461,9 +476,13 @@ def cmd_cluster_batch_derive(args):
     t0 = time.monotonic()
     succeeded = 0
     failed = 0
-    total_imported = 0
+    completed_work_dirs = []
 
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    # Phase 1: Parallel derive (all with --no-merge to avoid concurrent writes)
+    print("Phase 1: Parallel derive-review-repair...", file=sys.stderr)
+    print(file=sys.stderr)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {}
         for c in clusters:
             cid = c["id"]
@@ -488,11 +507,9 @@ def cmd_cluster_batch_derive(args):
                 elapsed_str = _fmt_duration(result["elapsed"])
                 if result["returncode"] == 0:
                     succeeded += 1
-                    imported = _parse_imported_count(result["stderr"])
-                    total_imported += imported
+                    completed_work_dirs.append(result["work_dir"])
                     print(
-                        f"  C{cid} OK ({c['size']} beliefs, "
-                        f"{imported} imported, {elapsed_str}): {terms}",
+                        f"  C{cid} OK ({c['size']} beliefs, {elapsed_str}): {terms}",
                         file=sys.stderr,
                     )
                 else:
@@ -509,6 +526,22 @@ def cmd_cluster_batch_derive(args):
             except Exception as e:
                 failed += 1
                 print(f"  C{cid} ERROR: {e}", file=sys.stderr)
+
+    # Phase 2: Sequential merge (single writer — no SQLite contention)
+    from reasonsforge import api
+
+    print(file=sys.stderr)
+    print("Phase 2: Sequential merge...", file=sys.stderr)
+    total_imported = 0
+    for wd in completed_work_dirs:
+        network_path = os.path.join(wd, "network.json")
+        if not os.path.exists(network_path):
+            continue
+        result = api.import_json(network_path, db_path=source_db, only_new=True)
+        imported = result.get("nodes_imported", 0)
+        total_imported += imported
+        cluster_name = os.path.basename(wd)
+        print(f"  {cluster_name}: {imported} new beliefs", file=sys.stderr)
 
     total_elapsed = time.monotonic() - t0
     print(file=sys.stderr)
