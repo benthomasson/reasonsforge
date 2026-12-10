@@ -1449,7 +1449,6 @@ def register_forge_type_commands(parent_subparsers):
     p = parent_subparsers.add_parser(
         "cluster", help="Discover and manage belief clusters"
     )
-    p.add_argument("--db", default="reasons.db", help="Path to reasons.db")
     cluster_sub = p.add_subparsers(dest="cluster_command")
 
     cls = cluster_sub.add_parser(

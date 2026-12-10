@@ -412,6 +412,16 @@ def discover_clusters(
     statuses = [r[1] for r in rows]
     n = len(node_ids)
 
+    if n == 0:
+        return {
+            "n_beliefs": 0,
+            "n_clusters": 0,
+            "n_noise": 0,
+            "clusters": [],
+            "noise_ids": [],
+            "embedding_model": model_name,
+        }
+
     name_texts = [nid.replace("-", " ") for nid in node_ids]
     name_vecs = model.encode(name_texts, show_progress_bar=True)
 

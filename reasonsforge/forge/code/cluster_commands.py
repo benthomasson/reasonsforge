@@ -85,7 +85,8 @@ def cmd_cluster_discover(args):
         n = result["n_beliefs"]
         nc = result["n_clusters"]
         nn = result["n_noise"]
-        print(f"\n{n} beliefs → {nc} clusters, {nn} noise ({nn * 100 / n:.1f}%)\n")
+        pct = f"{nn * 100 / n:.1f}%" if n > 0 else "0.0%"
+        print(f"\n{n} beliefs → {nc} clusters, {nn} noise ({pct})\n")
         print(
             f"{'Cluster':>8s}  {'Size':>5s}  {'IN':>4s}  {'OUT':>4s}  "
             f"{'Retract%':>8s}  Top Terms"
