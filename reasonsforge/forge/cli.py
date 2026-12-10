@@ -1445,6 +1445,102 @@ def register_forge_type_commands(parent_subparsers):
     us = ug_sub.add_parser("status", help="Show user-guide forge status")
     us.add_argument("--output", default="reasons.db")
 
+    # cluster — domain discovery and extraction
+    p = parent_subparsers.add_parser(
+        "cluster", help="Discover and manage belief clusters"
+    )
+    cluster_sub = p.add_subparsers(dest="cluster_command")
+
+    cls = cluster_sub.add_parser(
+        "discover", help="Discover natural topic clusters using HDBSCAN"
+    )
+    cls.add_argument("--db", default="reasons.db", help="Path to reasons.db")
+    cls.add_argument(
+        "--min-cluster-size",
+        type=int,
+        default=15,
+        help="HDBSCAN min_cluster_size (default: 15)",
+    )
+    cls.add_argument(
+        "--min-samples",
+        type=int,
+        default=5,
+        help="HDBSCAN min_samples (default: 5)",
+    )
+    cls.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+    cls.add_argument(
+        "--save",
+        action="store_true",
+        help="Save cluster assignments to clusters.json",
+    )
+    cls.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="Output path for --save (default: clusters.json next to db)",
+    )
+
+    cls = cluster_sub.add_parser("list", help="List discovered clusters")
+    cls.add_argument("--db", default="reasons.db", help="Path to reasons.db")
+    cls.add_argument(
+        "--min-size",
+        type=int,
+        default=0,
+        help="Only show clusters with at least N beliefs",
+    )
+    cls.add_argument("--search", "-s", help="Search clusters by term")
+    cls.add_argument(
+        "--clusters-file",
+        default=None,
+        help="Path to clusters.json (default: clusters.json next to db)",
+    )
+
+    cls = cluster_sub.add_parser(
+        "extract", help="Extract a cluster's beliefs into a new reasons.db"
+    )
+    cls.add_argument("cluster_id", type=int, help="Cluster ID to extract")
+    cls.add_argument("--db", default="reasons.db", help="Source reasons.db")
+    cls.add_argument(
+        "--target", required=True, help="Path for the new cluster-domain reasons.db"
+    )
+    cls.add_argument(
+        "--clusters-file",
+        default=None,
+        help="Path to clusters.json (default: clusters.json next to db)",
+    )
+
+    cls = cluster_sub.add_parser(
+        "derive",
+        help="Extract cluster, run derive-review-repair, merge results back",
+    )
+    cls.add_argument("cluster_id", type=int, help="Cluster ID to derive")
+    cls.add_argument("--db", default="reasons.db", help="Source reasons.db")
+    cls.add_argument("--model", default="claude", help="LLM model for derive")
+    cls.add_argument(
+        "--rounds", type=int, default=3, help="Convergence loop rounds (default: 3)"
+    )
+    cls.add_argument(
+        "--max-derive-rounds",
+        type=int,
+        default=10,
+        help="Max derive sub-rounds per cycle (default: 10)",
+    )
+    cls.add_argument(
+        "--clusters-file",
+        default=None,
+        help="Path to clusters.json (default: clusters.json next to db)",
+    )
+    cls.add_argument(
+        "--work-dir",
+        default=None,
+        help="Directory for extracted cluster db (default: temp dir, auto-cleaned)",
+    )
+
     # run — sandbox wrapper (Phase 3)
     p = parent_subparsers.add_parser("run", help="Run a forge in a sandbox environment")
     p.add_argument(
@@ -1480,6 +1576,7 @@ def register_forge_type_commands(parent_subparsers):
         "data": _cmd_data,
         "routing": _cmd_routing,
         "user-guide": _cmd_user_guide,
+        "cluster": _cmd_cluster,
         "run": _cmd_run,
     }
 
@@ -1879,6 +1976,13 @@ def _cmd_user_guide(args):
         cmd_pipeline(args)
     finally:
         _print_cost(args, operation=ug_command or "user-guide")
+
+
+def _cmd_cluster(args):
+    """Dispatch cluster subcommands."""
+    from .code.cluster_commands import cmd_cluster
+
+    cmd_cluster(args)
 
 
 def _cmd_run(args):

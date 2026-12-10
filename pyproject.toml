@@ -20,7 +20,7 @@ Repository = "https://github.com/benthomasson/reasonsforge"
 test = ["pytest", "pytest-cov", "pyyaml"]
 pg = ["psycopg[binary]>=3.1"]
 test-pg = ["psycopg[binary]>=3.1", "pytest", "pytest-cov"]
-cluster = ["sentence-transformers>=2.2", "scikit-learn>=1.2"]
+cluster = ["sentence-transformers>=2.2", "scikit-learn>=1.2", "hdbscan>=0.8.33", "umap-learn>=0.5.7"]
 mcp = ["mcp>=1.0"]
 api = ["langchain-anthropic>=0.3"]
 vertex = ["langchain-google-vertexai>=2.0"]
