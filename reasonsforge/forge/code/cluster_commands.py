@@ -278,6 +278,14 @@ def cmd_cluster_derive(args):
 
     work_dir = getattr(args, "work_dir", None)
     no_merge = getattr(args, "no_merge", False)
+
+    if no_merge and not work_dir:
+        print(
+            "Error: --no-merge requires --work-dir (temp dir would be deleted)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     original_dir = os.getcwd()
 
     def _run_derive(work):
@@ -463,7 +471,7 @@ def cmd_cluster_batch_derive(args):
             tag = f"C{c['id']}"
             terms = ", ".join(c.get("top_terms", []))
             print(
-                f"{tag:>8s}  {c['size']:>5d}  {c['retraction_rate']:>7.1%}  {terms}",
+                f"{tag:>8s}  {c['size']:>5d}  {c.get('retraction_rate', 0):>7.1%}  {terms}",
                 file=sys.stderr,
             )
         print(
@@ -551,17 +559,6 @@ def cmd_cluster_batch_derive(args):
         print(f"Failed: {failed}", file=sys.stderr)
     print(f"Total imported: {total_imported} new beliefs", file=sys.stderr)
     print(f"Duration: {_fmt_duration(total_elapsed)}", file=sys.stderr)
-
-
-def _parse_imported_count(stderr_text):
-    """Parse 'Imported: N new beliefs' from cluster derive stderr output."""
-    for line in stderr_text.split("\n"):
-        if "Imported:" in line and "new beliefs" in line:
-            try:
-                return int(line.split("Imported:")[1].split("new")[0].strip())
-            except (ValueError, IndexError):
-                pass
-    return 0
 
 
 def _extract_cluster(source_db, cluster, target_path):
