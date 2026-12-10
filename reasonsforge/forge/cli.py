@@ -1515,6 +1515,28 @@ def register_forge_type_commands(parent_subparsers):
         help="Path to clusters.json (default: clusters.json next to db)",
     )
 
+    cls = cluster_sub.add_parser(
+        "assemble",
+        help="Extract cluster, run derive-review-repair, merge results back",
+    )
+    cls.add_argument("cluster_id", type=int, help="Cluster ID to assemble")
+    cls.add_argument("--db", default="reasons.db", help="Source reasons.db")
+    cls.add_argument("--model", default="claude", help="LLM model for derive")
+    cls.add_argument(
+        "--rounds", type=int, default=3, help="Convergence loop rounds (default: 3)"
+    )
+    cls.add_argument(
+        "--max-derive-rounds",
+        type=int,
+        default=10,
+        help="Max derive sub-rounds per cycle (default: 10)",
+    )
+    cls.add_argument(
+        "--clusters-file",
+        default=None,
+        help="Path to clusters.json (default: clusters.json next to db)",
+    )
+
     # run — sandbox wrapper (Phase 3)
     p = parent_subparsers.add_parser("run", help="Run a forge in a sandbox environment")
     p.add_argument(
