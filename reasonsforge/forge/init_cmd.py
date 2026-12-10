@@ -11,7 +11,7 @@ from reasonsforge.api import init_db, get_status as reasons_status
 
 from . import PROJECT_DIR, REASONS_DB
 
-GITIGNORE_CONTENT = "reasons.db\nrag_fts.db\nlogs/\n.DS_Store\n"
+GITIGNORE_CONTENT = "reasons.db\nrag_fts.db\nbelief-vectors.json\nlogs/\n.DS_Store\n"
 
 
 def write_gitignore(directory):

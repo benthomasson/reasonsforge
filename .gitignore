@@ -21,4 +21,5 @@ proposed-dedup.md
 costs/
 .worker-bee/
 reasons.db*
+belief-vectors.json
 .DS_Store
