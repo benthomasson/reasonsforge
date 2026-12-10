@@ -372,7 +372,13 @@ def cmd_cluster_derive(args):
 
 
 def _run_cluster_derive_subprocess(
-    cluster_id, db_path, model, rounds, max_derive_rounds, work_dir
+    cluster_id,
+    db_path,
+    model,
+    rounds,
+    max_derive_rounds,
+    work_dir,
+    clusters_file=None,
 ):
     """Run a single cluster derive as a subprocess (no merge). Returns result dict."""
     cmd = [
@@ -394,6 +400,8 @@ def _run_cluster_derive_subprocess(
         work_dir,
         "--no-merge",
     ]
+    if clusters_file:
+        cmd.extend(["--clusters-file", clusters_file])
     t0 = time.monotonic()
     proc = subprocess.run(cmd, capture_output=True, text=True)
     elapsed = time.monotonic() - t0
@@ -503,6 +511,7 @@ def cmd_cluster_batch_derive(args):
                 rounds,
                 max_derive_rounds,
                 cluster_work,
+                clusters_file=clusters_path,
             )
             futures[future] = c
 
