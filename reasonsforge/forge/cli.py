@@ -1606,6 +1606,12 @@ def register_forge_type_commands(parent_subparsers):
         help="Maximum cluster size to process (default: unlimited)",
     )
     cls.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Max number of clusters to process (default: all matching)",
+    )
+    cls.add_argument(
         "--work-dir",
         default=None,
         help="Base directory for cluster work dirs (default: cluster-work/)",

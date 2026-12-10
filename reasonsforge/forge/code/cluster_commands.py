@@ -412,13 +412,20 @@ def cmd_cluster_batch_derive(args):
 
     clusters.sort(key=lambda c: c["size"])
 
+    limit = getattr(args, "limit", None)
+    matched = len(clusters)
+    if limit and limit < len(clusters):
+        clusters = clusters[:limit]
+
     if not clusters:
         print("No clusters match the size criteria.", file=sys.stderr)
         return
 
+    limit_note = f", limited to {limit}" if limit and limit < matched else ""
     print("=== Cluster Batch Derive ===", file=sys.stderr)
     print(
-        f"Clusters: {len(clusters)} (size {min_size}-{max_size or 'unlimited'})",
+        f"Clusters: {len(clusters)} of {matched} matched"
+        f" (size {min_size}-{max_size or 'unlimited'}{limit_note})",
         file=sys.stderr,
     )
     print(f"Workers: {workers}", file=sys.stderr)
