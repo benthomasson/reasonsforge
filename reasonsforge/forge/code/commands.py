@@ -5491,3 +5491,134 @@ def cmd_security_scan(args):
         print(content)
 
     sys.exit(0 if security_passed else 3)
+
+
+def _close_issue(platform: str, repo_slug: str, url: str, comment: str, reason: str):
+    """Close a GitHub/GitLab issue by URL."""
+    cli_tool = "gh" if platform == "github" else "glab"
+    issue_number = url.rstrip("/").split("/")[-1]
+    if platform == "github":
+        cmd = [cli_tool, "issue", "close", issue_number,
+               "-R", repo_slug, "--comment", comment, "--reason", reason]
+    else:
+        cmd = [cli_tool, "issue", "close", issue_number, "--comment", comment]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"  Warning: failed to close issue {url}: {result.stderr.strip()}", file=sys.stderr)
+        return False
+    return True
+
+
+def cmd_merge_fix(args):
+    """Post-fix bookkeeping: retract belief, export, commit, push, close issue.
+
+    Run this after a fix has been merged to main in the target repo.
+    It updates the expert knowledge base to reflect the fix.
+    """
+    from reasonsforge.api import retract_node, export_network
+
+    belief_id = args.belief_id
+    reason = getattr(args, "reason", "") or "fixed"
+    dry_run = getattr(args, "dry_run", False)
+    no_push = getattr(args, "no_push", False)
+    close_reason = getattr(args, "close_reason", "completed")
+    db_path = _get_db_path(args)
+
+    config = _load_config()
+    project_dir = config.get("project_dir") if config else None
+    target_repo_path = config.get("repo_path", os.getcwd()) if config else os.getcwd()
+
+    # 1. Retract the belief
+    print(f"Retracting {belief_id}...", file=sys.stderr)
+    if not dry_run:
+        result = retract_node(belief_id, reason=reason, db_path=db_path)
+        went_in = result.get("went_in", [])
+        went_out = result.get("went_out", [])
+        print(f"  Went OUT: {len(went_out)}, Went IN: {len(went_in)}")
+        if went_in:
+            for nid in went_in:
+                print(f"    [+] {nid}")
+    else:
+        print(f"  [dry-run] Would retract {belief_id}")
+
+    # 2. Export network.json
+    print("Exporting network.json...", file=sys.stderr)
+    if not dry_run:
+        network = export_network(db_path=db_path)
+        network_path = os.path.join(os.path.dirname(db_path) or ".", "network.json")
+        with open(network_path, "w") as f:
+            json.dump(network, f, indent=2)
+            f.write("\n")
+        print(f"  Written to {network_path}")
+    else:
+        print("  [dry-run] Would export network.json")
+
+    # 3. Update issues.json
+    issues_registry = _load_issues_registry(project_dir)
+    issue_url = None
+    for entry in issues_registry:
+        if entry.get("belief_id") == belief_id:
+            if entry.get("state") == "open":
+                entry["state"] = close_reason
+                entry["fixed_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                issue_url = entry.get("url")
+                if not dry_run:
+                    _save_issues_registry(issues_registry, project_dir)
+                print(f"  Updated issues.json: {belief_id} -> {close_reason}")
+            else:
+                print(f"  Issue already {entry.get('state')}")
+                issue_url = entry.get("url")
+            break
+
+    # 4. Git commit
+    expert_dir = os.path.dirname(os.path.abspath(db_path)) or "."
+    print("Committing changes...", file=sys.stderr)
+    if not dry_run:
+        subprocess.run(["git", "add", "network.json"], cwd=expert_dir, check=True)
+        issues_path = os.path.join(project_dir, "issues.json") if project_dir else ISSUES_FILE
+        if os.path.exists(os.path.join(expert_dir, issues_path)):
+            subprocess.run(["git", "add", issues_path], cwd=expert_dir, check=True)
+        commit_msg = f"Retract {belief_id} after fix\n\n{reason}"
+        result = subprocess.run(
+            ["git", "commit", "-m", commit_msg],
+            cwd=expert_dir, capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            print(f"  Committed: {result.stdout.strip().splitlines()[0]}")
+        else:
+            print(f"  Nothing to commit: {result.stderr.strip()}", file=sys.stderr)
+    else:
+        print(f"  [dry-run] Would commit retraction of {belief_id}")
+
+    # 5. Git push
+    if not no_push:
+        print("Pushing...", file=sys.stderr)
+        if not dry_run:
+            result = subprocess.run(
+                ["git", "push"], cwd=expert_dir, capture_output=True, text=True,
+            )
+            if result.returncode == 0:
+                print(f"  Pushed")
+            else:
+                print(f"  Push failed: {result.stderr.strip()}", file=sys.stderr)
+        else:
+            print("  [dry-run] Would push")
+
+    # 6. Close GitHub issue
+    if issue_url:
+        import re
+        m = re.match(r"https://github\.com/([^/]+/[^/]+)/issues/\d+", issue_url)
+        if m and shutil.which("gh"):
+            repo_slug = m.group(1)
+            comment = f"Retracted: {reason}"
+            gh_reason = "completed" if close_reason == "fixed" else "not planned"
+            print(f"Closing issue {issue_url}...", file=sys.stderr)
+            if not dry_run:
+                if _close_issue("github", repo_slug, issue_url, comment, gh_reason):
+                    print(f"  Closed {issue_url}")
+            else:
+                print(f"  [dry-run] Would close {issue_url}")
+        else:
+            print(f"  Skipping issue close (URL not recognized or gh not found)", file=sys.stderr)
+
+    print("\nDone.", file=sys.stderr)

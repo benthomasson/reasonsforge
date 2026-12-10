@@ -529,6 +529,37 @@ def register_forge_type_commands(parent_subparsers):
     cs.add_argument("--timeout", type=int, default=600)
     cs.add_argument("--output", default="reasons.db")
 
+    # code merge-fix
+    cs = code_sub.add_parser(
+        "merge-fix",
+        help="Post-fix bookkeeping: retract belief, export, commit, push, close issue",
+    )
+    cs.add_argument("belief_id", help="Belief ID to retract")
+    cs.add_argument(
+        "--reason",
+        default="fixed",
+        help="Retraction reason (default: 'fixed')",
+    )
+    cs.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Show what would happen without making changes",
+    )
+    cs.add_argument(
+        "--no-push",
+        action="store_true",
+        default=False,
+        help="Skip git push",
+    )
+    cs.add_argument(
+        "--close-reason",
+        default="fixed",
+        choices=["fixed", "defeated", "not-a-bug"],
+        help="How the belief was resolved (default: 'fixed')",
+    )
+    cs.add_argument("--output", default="reasons.db")
+
     # code explore-propose-accept
     cs = code_sub.add_parser(
         "explore-propose-accept",
@@ -1634,6 +1665,7 @@ def _cmd_code(args):
         cmd_explain_file as _code_explain_file,
         cmd_explain_function as _code_explain_func,
         cmd_file_issues as _code_file_issues,
+        cmd_merge_fix as _code_merge_fix,
         cmd_init as _code_init,
         cmd_propose_beliefs as _code_propose,
         cmd_research as _code_research,
@@ -1674,6 +1706,7 @@ def _cmd_code(args):
         "topics": _code_topics,
         "status": _code_status,
         "file-issues": _code_file_issues,
+        "merge-fix": _code_merge_fix,
         "review": _code_review_code,
         "update": cmd_update,
         "analyze": cmd_analyze,
