@@ -36,6 +36,12 @@ def git_repo(tmp_path):
         capture_output=True,
         check=True,
     )
+    subprocess.run(
+        ["git", "config", "commit.gpgsign", "false"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+    )
     f = tmp_path / "source.md"
     f.write_text("initial content")
     subprocess.run(
@@ -515,7 +521,10 @@ class TestFileLinesChangedSince:
         sha = _get_head_sha(git_repo)
         first.write_text("line1\nfirst changed\n")
         subprocess.run(
-            ["git", "add", "one/source.md"], cwd=git_repo, capture_output=True, check=True
+            ["git", "add", "one/source.md"],
+            cwd=git_repo,
+            capture_output=True,
+            check=True,
         )
         subprocess.run(
             ["git", "commit", "-m", "change first duplicate"],

@@ -20,6 +20,8 @@ import threading
 import urllib.request
 import urllib.error
 
+from .inference_logging import inference_turn, record_inference_usage
+
 try:
     from langchain_anthropic import ChatAnthropic
 
@@ -168,6 +170,9 @@ def _invoke_ollama(prompt: str, model: str, timeout: int = 300) -> str:
     text = data.get("response", "")
     input_tokens = data.get("prompt_eval_count", 0)
     output_tokens = data.get("eval_count", 0)
+    record_inference_usage(
+        {"prompt_eval_count": input_tokens, "eval_count": output_tokens}
+    )
     if input_tokens or output_tokens:
         _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
@@ -212,6 +217,13 @@ def _invoke_cursor(prompt: str, model: str, timeout: int = 300) -> str:
     usage = data.get("usage", {})
     input_tokens = usage.get("inputTokens", 0) + usage.get("cacheReadTokens", 0)
     output_tokens = usage.get("outputTokens", 0)
+    record_inference_usage(
+        {
+            "inputTokens": usage.get("inputTokens", 0),
+            "cacheReadTokens": usage.get("cacheReadTokens", 0),
+            "outputTokens": output_tokens,
+        }
+    )
     _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
 
@@ -238,6 +250,16 @@ def _parse_cli_json(output: str, model: str) -> str:
             tokens = model_stats.get("tokens", {})
             input_tokens += tokens.get("input", 0)
             output_tokens += tokens.get("candidates", 0)
+        record_inference_usage(
+            {
+                "input_tokens": input_tokens,
+                "candidate_tokens": output_tokens,
+                "models": {
+                    name: model_stats.get("tokens", {})
+                    for name, model_stats in stats.get("models", {}).items()
+                },
+            }
+        )
         _record_cost(model, input_tokens, output_tokens, 0.0)
         return text
 
@@ -250,6 +272,14 @@ def _parse_cli_json(output: str, model: str) -> str:
     )
     output_tokens = usage.get("output_tokens", 0)
     cost_usd = data.get("total_cost_usd", 0.0)
+    provider_usage = {
+        key: value
+        for key, value in usage.items()
+        if "token" in key.lower() and isinstance(value, (int, float))
+    }
+    if cost_usd:
+        provider_usage["total_cost_usd"] = cost_usd
+    record_inference_usage(provider_usage)
     _record_cost(model, input_tokens, output_tokens, cost_usd)
     return text
 
@@ -350,6 +380,21 @@ def _invoke_api(prompt: str, model: str, timeout: int = 300) -> str:
             raise subprocess.TimeoutExpired(model, timeout) from exc
         raise RuntimeError(f"{model} failed: {exc}") from exc
 
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        response_metadata = getattr(response, "response_metadata", {})
+        usage = (
+            response_metadata.get("usage")
+            if isinstance(response_metadata, dict)
+            else None
+        )
+    if usage:
+        if hasattr(usage, "model_dump"):
+            usage = usage.model_dump(exclude_none=True)
+        elif not isinstance(usage, dict):
+            usage = vars(usage)
+        record_inference_usage(usage)
+
     return response.content
 
 
@@ -376,11 +421,32 @@ def _invoke_openai(prompt: str, model: str, timeout: int = 300) -> str:
                     text += part.text
     input_tokens = response.usage.input_tokens if response.usage else 0
     output_tokens = response.usage.output_tokens if response.usage else 0
+    usage = response.usage
+    if usage:
+        if hasattr(usage, "model_dump"):
+            usage_details = usage.model_dump(exclude_none=True)
+        elif isinstance(usage, dict):
+            usage_details = usage
+        else:
+            usage_details = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": getattr(usage, "total_tokens", None),
+            }
+        record_inference_usage(usage_details)
     _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
 
 
 def invoke_model(prompt: str, model: str = "claude", timeout: int = 300) -> str:
+    """Invoke a model and log the complete request/response turn locally."""
+    with inference_turn(model, prompt) as turn:
+        response = _invoke_model(prompt, model, timeout)
+        turn.complete(response)
+        return response
+
+
+def _invoke_model(prompt: str, model: str = "claude", timeout: int = 300) -> str:
     """Invoke an LLM via CLI subprocess or API. Returns response text.
 
     For CLI models, uses --output-format json to capture token/cost data.
@@ -423,6 +489,8 @@ def invoke_model(prompt: str, model: str = "claude", timeout: int = 300) -> str:
             env=env,
         )
         if result.returncode != 0:
+            if result.stdout:
+                _parse_cli_json(result.stdout, model)
             raise RuntimeError(f"{model} failed: {result.stderr}")
         return _parse_cli_json(result.stdout, model)
     finally:

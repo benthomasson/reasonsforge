@@ -1,6 +1,7 @@
 """Tests for reasonsforge.forge.llm — cost tracking, JSON parsing, and Ollama API."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -124,6 +125,99 @@ def test_accumulates_across_calls():
     assert s["input_tokens"] == 300
     assert s["output_tokens"] == 30
     assert abs(s["total_cost_usd"] - 0.30) < 0.001
+
+
+def test_openai_usage_details_are_logged(tmp_path, monkeypatch):
+    import asyncio
+
+    from reasonsforge import inference_logging
+    from reasonsforge.forge import llm
+
+    monkeypatch.setenv("REASONSFORGE_LOGS_DIR", str(tmp_path))
+
+    class Usage:
+        input_tokens = 12
+        output_tokens = 7
+
+        def model_dump(self, exclude_none=True):
+            return {
+                "input_tokens": 12,
+                "input_tokens_details": {"cached_tokens": 4},
+                "output_tokens": 7,
+                "output_tokens_details": {"reasoning_tokens": 2},
+                "total_tokens": 19,
+            }
+
+    response = SimpleNamespace(
+        output=[
+            SimpleNamespace(
+                type="message",
+                content=[SimpleNamespace(text="answer")],
+            )
+        ],
+        usage=Usage(),
+    )
+    client = SimpleNamespace(
+        responses=SimpleNamespace(create=MagicMock(return_value=response))
+    )
+    openai_module = SimpleNamespace(OpenAI=MagicMock(return_value=client))
+
+    with (
+        patch.object(llm, "_HAS_OPENAI", True),
+        patch.object(llm, "_openai_mod", openai_module),
+        inference_logging.inference_turn("openai:test-model", "test prompt") as turn,
+    ):
+        result = asyncio.run(llm._invoke_openai("test prompt", "openai:test-model", 30))
+        turn.complete(result)
+
+    assert result == "answer"
+    turn_record = json.loads((tmp_path / "turn.log").read_text())
+    assert turn_record["usage"] == {
+        "input_tokens": 12,
+        "input_tokens_details": {"cached_tokens": 4},
+        "output_tokens": 7,
+        "output_tokens_details": {"reasoning_tokens": 2},
+        "total_tokens": 19,
+    }
+
+
+def test_cli_failure_keeps_usage_if_response_includes_it(tmp_path, monkeypatch):
+    import asyncio
+
+    from reasonsforge.forge import llm
+
+    monkeypatch.setenv("REASONSFORGE_LOGS_DIR", str(tmp_path))
+    stdout = json.dumps(
+        {
+            "result": "partial answer",
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 4,
+                "output_tokens": 3,
+            },
+        }
+    ).encode()
+
+    class Proc:
+        returncode = 1
+
+        async def communicate(self, prompt):
+            return stdout, b"provider returned an error"
+
+    async def create_process(*args, **kwargs):
+        return Proc()
+
+    with patch("reasonsforge.forge.llm.asyncio.create_subprocess_exec", create_process):
+        with pytest.raises(RuntimeError, match="Model claude failed"):
+            asyncio.run(llm.invoke("test prompt", "claude", 30))
+
+    turn_record = json.loads((tmp_path / "turn.log").read_text())
+    assert turn_record["status"] == "error"
+    assert turn_record["usage"] == {
+        "input_tokens": 10,
+        "cache_read_input_tokens": 4,
+        "output_tokens": 3,
+    }
 
 
 def test_tracks_by_model():

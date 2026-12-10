@@ -1,6 +1,7 @@
 """Tests for per-phase log capture."""
 
 import sys
+from datetime import datetime
 
 from reasonsforge.forge.step_log import step_log
 
@@ -15,6 +16,21 @@ class TestStepLog:
         content = log_path.read_text()
         assert "hello from explore" in content
         assert "analyze / explore" in content
+        entry = content.splitlines()[1]
+        timestamp, message = entry.split("] ", 1)
+        parsed_timestamp = datetime.fromisoformat(timestamp[1:])
+        assert parsed_timestamp.utcoffset().total_seconds() == 0
+        assert message == "hello from explore"
+
+    def test_timestamp_is_written_once_for_split_lines(self, tmp_path):
+        with step_log(tmp_path, "analyze", "explore") as log_path:
+            sys.stderr.write("split ")
+            sys.stderr.write("write\nsecond line\n")
+
+        entries = log_path.read_text().splitlines()[1:]
+        assert len(entries) == 2
+        assert entries[0].endswith("] split write")
+        assert entries[1].endswith("] second line")
 
     def test_tees_to_original_stderr(self, tmp_path, capsys):
         logs_dir = tmp_path / "logs"
@@ -22,7 +38,7 @@ class TestStepLog:
             print("visible on stderr", file=sys.stderr)
 
         captured = capsys.readouterr()
-        assert "visible on stderr" in captured.err
+        assert captured.err == "visible on stderr\n"
 
     def test_restores_stderr(self, tmp_path):
         original = sys.stderr
