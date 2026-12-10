@@ -330,7 +330,7 @@ def model_unavailable_reason(model: str) -> str:
 
 
 async def _invoke_openai(prompt: str, model: str, timeout: int) -> str:
-    """Invoke an OpenAI model via the Responses API."""
+    """Invoke an OpenAI-compatible model via the Chat Completions API."""
     if not _HAS_OPENAI:
         raise ImportError(
             "openai is required for openai: models. "
@@ -341,21 +341,17 @@ async def _invoke_openai(prompt: str, model: str, timeout: int) -> str:
     def _do_request():
         base_url = os.environ.get("OPENAI_BASE_URL")
         client = _openai_mod.OpenAI(**{"base_url": base_url} if base_url else {})
-        return client.responses.create(
+        return client.chat.completions.create(
             model=openai_model,
-            input=prompt,
+            messages=[{"role": "user", "content": prompt}],
             timeout=timeout,
         )
 
     response = await asyncio.get_event_loop().run_in_executor(None, _do_request)
-    text = ""
-    for item in response.output:
-        if item.type == "message":
-            for part in item.content:
-                if hasattr(part, "text"):
-                    text += part.text
-    input_tokens = response.usage.input_tokens if response.usage else 0
-    output_tokens = response.usage.output_tokens if response.usage else 0
+    text = response.choices[0].message.content or ""
+    usage = response.usage
+    input_tokens = usage.prompt_tokens if usage else 0
+    output_tokens = usage.completion_tokens if usage else 0
     _record_cost(model, input_tokens, output_tokens, 0.0)
     return text
 
