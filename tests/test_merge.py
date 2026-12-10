@@ -2,6 +2,7 @@
 
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -119,14 +120,15 @@ class TestMerge:
         api.add_node("a", "New version", db_path=remote_db)
         theirs_path = str(tmp_path / "theirs.json")
 
-        # Manipulate timestamps: make theirs newer
+        # Manipulate timestamps: make theirs newer (1 hour in the future)
+        future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         theirs_data = api.export_network(db_path=remote_db)
-        theirs_data["nodes"]["a"]["updated_at"] = "2026-12-01T00:00:00Z"
+        theirs_data["nodes"]["a"]["updated_at"] = future
         Path(theirs_path).write_text(json.dumps(theirs_data))
 
-        # Make ours older via export/reimport
+        # Ours was created moments ago, so it's older than the future timestamp
         ours_data = api.export_network(db_path=db)
-        assert ours_data["nodes"]["a"]["updated_at"] <= "2026-12-01T00:00:00Z"
+        assert ours_data["nodes"]["a"]["updated_at"] <= future
 
         result = api.merge_networks(theirs_path, strategy="newest", db_path=db)
 
