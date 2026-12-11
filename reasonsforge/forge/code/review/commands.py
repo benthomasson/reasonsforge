@@ -23,7 +23,7 @@ from .prompts import (
     build_review_prompt,
     build_security_scan_prompt,
 )
-from .report import format_aggregate_review, format_summary
+from .report import format_aggregate_review, format_pr_comment, format_summary
 from .reviewer import (
     format_preflight_error,
     parse_observe_response,
@@ -1102,7 +1102,8 @@ def cmd_review(args) -> None:
 
     if comment:
         try:
-            post_pr_comment(pr, report)
+            pr_comment = format_pr_comment(result, full_report=report)
+            post_pr_comment(pr, pr_comment)
             print(f"Posted review as comment on {diff_ref}", file=sys.stderr)
         except RuntimeError as e:
             print(f"Error posting comment: {e}", file=sys.stderr)
