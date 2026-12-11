@@ -2233,9 +2233,10 @@ def register_forge_commands(parent_subparsers):
         help="Skip LLM verification of dedup candidates (faster, less accurate)",
     )
     p.add_argument(
-        "--challenge",
+        "--adversarial",
         default=None,
-        help="Target belief ID to challenge (adversarial derive)",
+        dest="adversarial_target",
+        help="Target belief ID for adversarial derive",
     )
 
     # adversarial

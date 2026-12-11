@@ -208,7 +208,7 @@ def _stage_derive(args, round_label=""):
     interrupted = False
     prefix = f"[{round_label}] " if round_label else ""
     search_rounds = getattr(args, "search_rounds", 0)
-    challenge_target = getattr(args, "challenge", None)
+    challenge_target = getattr(args, "adversarial_target", None)
 
     try:
         for derive_round in range(1, args.max_derive_rounds + 1):
@@ -1109,9 +1109,9 @@ def cmd_derive_review_repair(args):
     min_depth = getattr(args, "min_depth", None)
     if min_depth is not None:
         print(f"Min depth filter: {min_depth}", file=sys.stderr)
-    challenge = getattr(args, "challenge", None)
-    if challenge is not None:
-        print(f"Challenge target: {challenge}", file=sys.stderr)
+    adversarial = getattr(args, "adversarial_target", None)
+    if adversarial is not None:
+        print(f"Adversarial target: {adversarial}", file=sys.stderr)
     print(file=sys.stderr)
 
     step_names = [STAGE_NAMES[i] for i in range(4, 8)]
