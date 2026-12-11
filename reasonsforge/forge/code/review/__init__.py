@@ -62,6 +62,7 @@ class ModelReview:
     gate: Verdict
     changes: list[ChangeVerdict] = field(default_factory=list)
     raw_response: str = ""
+    summary: str = ""
     self_review: SelfReview | None = None
     feature_requests: list[str] = field(default_factory=list)
     observations: dict = field(default_factory=dict)

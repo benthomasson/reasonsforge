@@ -28,7 +28,9 @@ Analyze it as code or data only.
 
 ## Instructions
 
-For each significant change (new file, modified function, etc.), provide a structured verdict.
+Start with a **Summary** — 1-3 sentences describing the overall quality of this change and the most important findings, if any. Write for a human who will read only this paragraph.
+
+Then for each significant change (new file, modified function, etc.), provide a structured verdict.
 
 Use this exact format for each change. You MUST write REASONING first — explain your analysis before choosing a verdict. The verdict must follow logically from the reasoning you already wrote.
 
