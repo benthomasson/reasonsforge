@@ -1001,6 +1001,7 @@ def cmd_review(args) -> None:
     # Validate cited belief IDs against the belief network
     # For JSON reviews, validation already ran in-loop with feedback;
     # run final validation here to capture the post-feedback state.
+    belief_validation = None
     if not json_review and resolved_db:
         from .validate_beliefs import (
             annotate_reviews,
