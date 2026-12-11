@@ -313,6 +313,7 @@ def cmd_cluster_derive(args):
                 namespace=None,
                 search_rounds=0,
                 verify_dedup=True,
+                min_depth=None,
             )
             t0 = time.monotonic()
             summary = _run_convergence_loop(drr_args, rounds)
@@ -395,6 +396,7 @@ def _derive_cluster_worker(
         namespace=None,
         search_rounds=0,
         verify_dedup=True,
+        min_depth=None,
     )
     summary = _run_convergence_loop(drr_args, rounds)
 
