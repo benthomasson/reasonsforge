@@ -1,7 +1,10 @@
 """Tests for the MCP server tool functions."""
 
 import json
+import logging
 import os
+import re
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -73,6 +76,143 @@ class TestGetDb:
         mcp_server._db = "/some/path.db"
         assert mcp_server._get_db() == "/some/path.db"
         mcp_server._db = None
+
+
+class TestToolCallLogging:
+    def test_logs_tool_name_and_duration_without_arguments(self, db, caplog, capsys):
+        query = "true"
+        with caplog.at_level(logging.INFO, logger=mcp_server._logger.name):
+            result = mcp_server.search(query)
+
+        assert "premise-a" in result or "premise-b" in result
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "tool_call_started" in message and "tool=search" in message
+            for message in messages
+        )
+        finished = next(
+            message for message in messages if "tool_call_finished" in message
+        )
+        assert "tool=search" in finished
+        assert "duration_ms=" in finished
+        assert query not in caplog.text
+        assert capsys.readouterr().out == ""
+
+    def test_debug_logs_arguments_and_result(self, db, caplog):
+        with caplog.at_level(logging.DEBUG, logger=mcp_server._logger.name):
+            result = mcp_server.search("true", output_format="names-only")
+
+        messages = [record.getMessage() for record in caplog.records]
+        arguments = next(
+            message for message in messages if "tool_call_arguments" in message
+        )
+        result_log = next(
+            message for message in messages if "tool_call_result" in message
+        )
+        assert '"args": ["true"]' in arguments
+        assert '"output_format": "names-only"' in arguments
+        assert json.dumps(result) in result_log
+
+    def test_logs_returned_tool_error(self, db, caplog):
+        with (
+            caplog.at_level(logging.INFO, logger=mcp_server._logger.name),
+            patch.object(api, "search", side_effect=RuntimeError("search failed")),
+        ):
+            mcp_server.search("test")
+
+        assert any("status=error" in record.getMessage() for record in caplog.records)
+
+
+class TestMain:
+    def test_db_and_log_file_arguments(self, tmp_path, monkeypatch, capsys):
+        db_path = tmp_path / "experts.db"
+        log_path = tmp_path / "logs" / "mcp.log"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "reasonsforge-mcp",
+                "--db",
+                str(db_path),
+                "--log-to-file",
+                str(log_path),
+            ],
+        )
+        monkeypatch.setenv("REASONSFORGE_DB", str(tmp_path / "env.db"))
+
+        try:
+            with patch.object(mcp_server.mcp, "run") as run:
+                mcp_server.main()
+
+            assert mcp_server._db == str(db_path.resolve())
+            run.assert_called_once_with()
+            log_text = log_path.read_text()
+            assert "server_started" in log_text
+            assert str(db_path.resolve()) in log_text
+            assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", log_text)
+            assert capsys.readouterr().out == ""
+        finally:
+            for handler in mcp_server._logger.handlers:
+                handler.close()
+            mcp_server._logger.handlers.clear()
+            mcp_server._logger.setLevel(logging.NOTSET)
+            mcp_server._logger.propagate = True
+            mcp_server._logger.disabled = False
+            mcp_server._db = None
+
+    def test_stderr_logging_option_keeps_stdout_clear(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "reasonsforge-mcp",
+                "--db",
+                str(tmp_path / "experts.db"),
+                "--log-to-stderr",
+            ],
+        )
+
+        try:
+            with patch.object(mcp_server.mcp, "run"):
+                mcp_server.main()
+
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert "server_started" in captured.err
+            assert "INFO" in captured.err
+        finally:
+            for handler in mcp_server._logger.handlers:
+                handler.close()
+            mcp_server._logger.handlers.clear()
+            mcp_server._logger.setLevel(logging.NOTSET)
+            mcp_server._logger.propagate = True
+            mcp_server._logger.disabled = False
+            mcp_server._db = None
+
+    def test_request_logging_is_off_without_destination(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(
+            sys, "argv", ["reasonsforge-mcp", "--db", str(tmp_path / "experts.db")]
+        )
+
+        try:
+            with patch.object(mcp_server.mcp, "run"):
+                mcp_server.main()
+
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert captured.err == ""
+        finally:
+            for handler in mcp_server._logger.handlers:
+                handler.close()
+            mcp_server._logger.handlers.clear()
+            mcp_server._logger.setLevel(logging.NOTSET)
+            mcp_server._logger.propagate = True
+            mcp_server._logger.disabled = False
+            mcp_server._db = None
 
 
 class TestSearchTool:
