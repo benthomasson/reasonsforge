@@ -164,12 +164,12 @@ class TestMain:
             with patch.object(mcp_server.mcp, "run") as run:
                 mcp_server.main()
 
-            assert mcp_server._db == str(db_path.resolve())
+            assert mcp_server._db == os.path.abspath(str(db_path))
             run.assert_called_once_with()
             log_path = log_dir / f"reasonsforge-mcp-{os.getpid()}-{log_date}.log"
             log_text = log_path.read_text()
             assert "server_started" in log_text
-            assert str(db_path.resolve()) in log_text
+            assert os.path.abspath(str(db_path)) in log_text
             assert "log_level=INFO" in log_text
             assert f"log_destination={log_dir}" in log_text
             assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", log_text)

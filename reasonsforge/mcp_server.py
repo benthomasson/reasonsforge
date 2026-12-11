@@ -128,8 +128,6 @@ def _log_tool_call(func):
             raise
 
         duration_ms = (time.perf_counter() - started) * 1000
-        status = "error" if _returned_error(result) else "ok"
-        response_chars, response_bytes = _response_size(result)
         if _logger.isEnabledFor(logging.DEBUG):
             _logger.debug(
                 "tool_call_result request_id=%s tool=%s result=%s",
@@ -137,16 +135,19 @@ def _log_tool_call(func):
                 func.__name__,
                 json.dumps(result, ensure_ascii=False, default=str),
             )
-        _logger.info(
-            "tool_call_finished request_id=%s tool=%s status=%s duration_ms=%.3f "
-            "response_chars=%d response_bytes=%d",
-            request_id,
-            func.__name__,
-            status,
-            duration_ms,
-            response_chars,
-            response_bytes,
-        )
+        if _logger.isEnabledFor(logging.INFO):
+            status = "error" if _returned_error(result) else "ok"
+            response_chars, response_bytes = _response_size(result)
+            _logger.info(
+                "tool_call_finished request_id=%s tool=%s status=%s duration_ms=%.3f "
+                "response_chars=%d response_bytes=%d",
+                request_id,
+                func.__name__,
+                status,
+                duration_ms,
+                response_chars,
+                response_bytes,
+            )
         return result
 
     return wrapped
@@ -541,19 +542,24 @@ def topics(limit: int = 20) -> str:
 
 def main():
     global _db
+    env_level = os.environ.get("REASONSFORGE_MCP_LOG_LEVEL", "INFO").upper()
+    valid_levels = ("DEBUG", "INFO", "WARNING", "ERROR")
+    if env_level not in valid_levels:
+        env_level = "INFO"
+
     parser = argparse.ArgumentParser(description="Reasonsforge MCP server")
     parser.add_argument("--db", help="Path to the Reasonsforge database")
     parser.add_argument(
         "--log-level",
-        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
-        default=os.environ.get("REASONSFORGE_MCP_LOG_LEVEL", "INFO").upper(),
+        choices=valid_levels,
+        default=env_level,
         help="Logging verbosity (default: INFO)",
     )
     log_destination = parser.add_mutually_exclusive_group()
     log_destination.add_argument(
         "--log-to-stderr",
         action="store_true",
-        help="Write operational logs to stderr (the default)",
+        help="Write operational logs to stderr",
     )
     log_destination.add_argument(
         "--log-dir",
@@ -562,7 +568,7 @@ def main():
     )
     args = parser.parse_args()
 
-    _db = os.path.abspath(args.db) if args.db else _find_db()
+    _db = os.path.abspath(os.path.expanduser(args.db)) if args.db else _find_db()
     if args.log_dir:
         _configure_logging(args.log_level, log_dir=args.log_dir)
     elif args.log_to_stderr:
