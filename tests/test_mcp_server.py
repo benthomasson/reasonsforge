@@ -367,6 +367,90 @@ class TestListBeliefsTool:
         assert len(result["nodes"]) == 3
 
 
+class TestListNamespacesTool:
+    def test_empty_database(self, db):
+        result = json.loads(mcp_server.list_namespaces())
+        assert result == {"namespaces": []}
+
+    def test_lists_expert_counts_and_active_state(self, db, tmp_path):
+        beliefs = tmp_path / "beliefs.md"
+        beliefs.write_text(
+            """\
+# Belief Registry
+
+## Claims
+
+### first-fact [IN] OBSERVATION
+First expert fact
+
+### second-fact [IN] OBSERVATION
+Second expert fact
+"""
+        )
+        api.import_agent("python-expert", str(beliefs), db_path=db)
+
+        result = json.loads(mcp_server.list_namespaces())
+        namespace = result["namespaces"][0]
+        assert namespace["namespace"] == "python-expert"
+        assert namespace["active_node"] == "python-expert:active"
+        assert namespace["active"] is True
+        assert namespace["total_beliefs"] == 2
+        assert namespace["in_beliefs"] == 2
+        assert namespace["created_at"]
+        assert namespace["updated_at"]
+
+        api.retract_node("python-expert:active", db_path=db)
+        namespace = json.loads(mcp_server.list_namespaces())["namespaces"][0]
+        assert namespace["active"] is False
+        assert namespace["total_beliefs"] == 2
+        assert namespace["in_beliefs"] == 0
+
+    def test_timestamps_track_expert_import_and_sync(self, db, tmp_path, monkeypatch):
+        from reasonsforge import import_agent as import_agent_module
+
+        beliefs = tmp_path / "beliefs.md"
+        beliefs.write_text(
+            """\
+# Belief Registry
+
+## Claims
+
+### first-fact [IN] OBSERVATION
+First version
+"""
+        )
+        timestamps = iter(["2999-01-01T00:00:00+00:00", "3000-01-01T00:00:00+00:00"])
+        monkeypatch.setattr(
+            import_agent_module, "_utc_timestamp", lambda: next(timestamps)
+        )
+
+        api.import_agent("timed-expert", str(beliefs), db_path=db)
+        namespace = json.loads(mcp_server.list_namespaces())["namespaces"][0]
+        assert namespace["created_at"]
+        assert namespace["updated_at"] == "2999-01-01T00:00:00+00:00"
+
+        beliefs.write_text(
+            """\
+# Belief Registry
+
+## Claims
+
+### first-fact [IN] OBSERVATION
+Updated version
+"""
+        )
+        api.sync_agent("timed-expert", str(beliefs), db_path=db)
+        namespace = json.loads(mcp_server.list_namespaces())["namespaces"][0]
+        assert namespace["updated_at"] == "3000-01-01T00:00:00+00:00"
+
+    def test_failure_returns_error(self, db):
+        with patch.object(
+            api, "list_namespaces", side_effect=RuntimeError("namespace list failed")
+        ):
+            result = json.loads(mcp_server.list_namespaces())
+        assert result == {"error": "namespace list failed"}
+
+
 class TestAddTool:
     def test_add_premise(self, db):
         result = json.loads(mcp_server.add("new-premise", "Something new"))

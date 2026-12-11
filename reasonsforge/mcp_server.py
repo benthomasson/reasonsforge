@@ -325,6 +325,20 @@ def list_beliefs(
 
 @mcp.tool()
 @_log_tool_call
+def list_namespaces() -> str:
+    """List expert namespaces, active state, belief counts, and timestamps.
+
+    Each namespace includes creation time and the most recent belief update or
+    import/sync time.
+    """
+    try:
+        return json.dumps(api.list_namespaces(db_path=_get_db()), indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@mcp.tool()
+@_log_tool_call
 def add(
     node_id: str, text: str, sl: str = "", unless: str = "", label: str = ""
 ) -> str:

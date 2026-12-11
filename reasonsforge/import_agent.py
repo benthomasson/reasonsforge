@@ -17,6 +17,7 @@ Usage:
     reasons sync-agent aap-expert ~/git/aap-expert/beliefs.md
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import Justification, Nogood
@@ -35,6 +36,15 @@ def _fixup_dependents(network):
     so add_node couldn't register the dependency at creation time.
     """
     network._rebuild_dependents()
+
+
+def _utc_timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _mark_namespace_updated(network, active_id):
+    """Record when this expert namespace was last imported or synced."""
+    network.nodes[active_id].updated_at = _utc_timestamp()
 
 
 def _ensure_agent_nodes(network, agent_name, source_path=""):
@@ -361,6 +371,8 @@ def _import_claims(network, agent_name, claims, source_path, nogoods):
         network.retract(node_id)
         retracted += 1
 
+    _mark_namespace_updated(network, active_id)
+
     return {
         "agent": agent_name,
         "prefix": prefix,
@@ -541,6 +553,7 @@ def _sync_claims(network, agent_name, claims, source_path, nogoods):
             beliefs_retracted += 1
 
     nogoods_imported = _import_nogoods(network, prefix, nogoods)
+    _mark_namespace_updated(network, active_id)
 
     return {
         "agent": agent_name,
