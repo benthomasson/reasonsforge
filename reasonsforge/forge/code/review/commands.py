@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -141,6 +142,135 @@ def post_pr_comment(pr_ref: str, body: str) -> None:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"gh pr comment failed: {result.stderr.strip()}")
+
+
+def _parse_diff_line_map(diff_content: str) -> dict[str, int]:
+    """Parse unified diff to find the first changed line per file.
+
+    Returns dict of file_path -> first new-side line number with a change.
+    """
+    current_file = None
+    line_map: dict[str, int] = {}
+    new_line = 0
+
+    for line in diff_content.splitlines():
+        if line.startswith("diff --git"):
+            current_file = None
+        elif line.startswith("+++ b/"):
+            current_file = line[6:]
+        elif line.startswith("@@ ") and current_file:
+            m = re.search(r"\+(\d+)", line)
+            if m:
+                new_line = int(m.group(1))
+        elif current_file and current_file not in line_map:
+            if line.startswith("+") and not line.startswith("+++"):
+                line_map[current_file] = new_line
+            if not line.startswith("-"):
+                new_line += 1
+
+    return line_map
+
+
+def post_pr_review(
+    pr_ref: str,
+    review_result,
+    diff_content: str,
+) -> None:
+    """Post a GitHub pull request review with inline comments.
+
+    Posts each CONCERN/BLOCK finding as an inline comment on the
+    relevant file, plus a summary as the review body.
+    """
+    import subprocess
+
+    repo, pr_number = _parse_ref(pr_ref)
+
+    # Get head commit SHA
+    view_cmd = ["gh", "pr", "view", str(pr_number), "--json", "headRefOid"]
+    if repo:
+        view_cmd.extend(["--repo", repo])
+    view_result = subprocess.run(view_cmd, capture_output=True, text=True)
+    if view_result.returncode != 0:
+        raise RuntimeError(f"Failed to get PR head SHA: {view_result.stderr.strip()}")
+    head_sha = json.loads(view_result.stdout)["headRefOid"]
+
+    line_map = _parse_diff_line_map(diff_content)
+
+    comments = []
+    for mr in review_result.reviews:
+        for change in mr.changes:
+            if change.verdict not in (Verdict.CONCERN, Verdict.BLOCK):
+                continue
+
+            file_path = change.change_id.split(":")[0]
+
+            line = line_map.get(file_path)
+            if line is None:
+                continue
+
+            from .report import format_verdict_badge
+
+            badge = format_verdict_badge(change.verdict)
+            body_parts = [f"**{badge} {change.verdict.value}**"]
+            axes = []
+            if change.correctness and change.correctness.value != "VALID":
+                axes.append(f"Correctness: {change.correctness.value}")
+            if change.test_coverage and change.test_coverage.value != "COVERED":
+                axes.append(f"Tests: {change.test_coverage.value}")
+            if change.integration and change.integration.value != "WIRED":
+                axes.append(f"Integration: {change.integration.value}")
+            if axes:
+                body_parts.append(" · ".join(axes))
+            if change.reasoning:
+                body_parts.append("")
+                body_parts.append(change.reasoning)
+
+            comments.append(
+                {
+                    "path": file_path,
+                    "line": line,
+                    "body": "\n".join(body_parts),
+                }
+            )
+
+    if not comments:
+        return
+
+    api_path = (
+        f"repos/{repo}/pulls/{pr_number}/reviews"
+        if repo
+        else f"pulls/{pr_number}/reviews"
+    )
+
+    review_payload = {
+        "commit_id": head_sha,
+        "body": f"Code review: {review_result.gate.value} — {len(comments)} finding(s)",
+        "event": "COMMENT",
+        "comments": comments,
+    }
+
+    payload_json = json.dumps(review_payload)
+
+    cmd = [
+        "gh",
+        "api",
+        "--method",
+        "POST",
+        api_path,
+        "--input",
+        "-",
+    ]
+    if repo:
+        cmd.extend(["--hostname", "github.com"])
+
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        input=payload_json,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"gh api review failed: {result.stderr.strip()}")
 
 
 def _fetch_ci_status(pr_ref: str) -> str | None:
@@ -1107,6 +1237,14 @@ def cmd_review(args) -> None:
             print(f"Posted review as comment on {diff_ref}", file=sys.stderr)
         except RuntimeError as e:
             print(f"Error posting comment: {e}", file=sys.stderr)
+
+        try:
+            post_pr_review(pr, result, diff_content)
+            print(f"Posted inline review on {diff_ref}", file=sys.stderr)
+        except RuntimeError as e:
+            print(f"Error posting inline review: {e}", file=sys.stderr)
+        except Exception as e:
+            print(f"Error posting inline review: {e}", file=sys.stderr)
 
     gate_code = {
         Verdict.PASS: 0,
