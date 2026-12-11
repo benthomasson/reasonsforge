@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import sys
 import tempfile
 import time
@@ -442,7 +443,7 @@ def cmd_cluster_batch_derive(args):
     if max_size:
         clusters = [c for c in clusters if c["size"] <= max_size]
 
-    clusters.sort(key=lambda c: c["size"])
+    random.shuffle(clusters)
 
     limit = getattr(args, "limit", None)
     matched = len(clusters)
