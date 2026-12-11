@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 from ..language import detect_language
 from ..git_utils import extract_changed_files, get_diff
 
-from . import Verdict
+from . import AggregateReview, Verdict
 from .aggregator import aggregate_reviews
 from .beliefs import filter_beliefs
 from .prompts import (
@@ -141,6 +142,195 @@ def post_pr_comment(pr_ref: str, body: str) -> None:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"gh pr comment failed: {result.stderr.strip()}")
+
+
+class _DiffHunk:
+    __slots__ = ("function_context", "first_changed_line")
+
+    def __init__(self, function_context: str | None, first_changed_line: int):
+        self.function_context = function_context
+        self.first_changed_line = first_changed_line
+
+
+def _parse_diff_hunks(diff_content: str) -> dict[str, list[_DiffHunk]]:
+    """Parse unified diff to extract hunks with function context per file.
+
+    Returns dict of file_path -> list of DiffHunks, each with the git-detected
+    function context from the @@ header and the first changed line number.
+    """
+    current_file = None
+    hunks: dict[str, list[_DiffHunk]] = {}
+    new_line = 0
+    current_context: str | None = None
+    hunk_recorded = False
+
+    for line in diff_content.splitlines():
+        if line.startswith("diff --git"):
+            current_file = None
+        elif line.startswith("+++ b/"):
+            current_file = line[6:]
+            if current_file not in hunks:
+                hunks[current_file] = []
+        elif line.startswith("@@ ") and current_file:
+            m = re.search(r"\+(\d+)", line)
+            if m:
+                new_line = int(m.group(1))
+            ctx_match = re.search(r"^@@\s[^@]+@@\s*(.+)$", line)
+            current_context = ctx_match.group(1).strip() if ctx_match else None
+            hunk_recorded = False
+        elif current_file and not hunk_recorded:
+            if line.startswith("+") and not line.startswith("+++"):
+                hunks[current_file].append(_DiffHunk(current_context, new_line))
+                hunk_recorded = True
+            if not line.startswith("-"):
+                new_line += 1
+        elif current_file:
+            if not line.startswith("-"):
+                new_line += 1
+
+    return hunks
+
+
+def _find_line_for_change(
+    hunks: list[_DiffHunk],
+    func_name: str | None,
+) -> int | None:
+    """Find the best diff line for a function name.
+
+    Matches against git's function context in @@ headers first,
+    falls back to the first hunk's changed line.
+    """
+    if func_name:
+        for hunk in hunks:
+            if hunk.function_context and func_name in hunk.function_context:
+                return hunk.first_changed_line
+    if hunks:
+        return hunks[0].first_changed_line
+    return None
+
+
+def post_pr_review(
+    pr_ref: str,
+    review_result: AggregateReview,
+    diff_content: str,
+) -> None:
+    """Post a GitHub pull request review with inline comments.
+
+    Posts each CONCERN/BLOCK finding as an inline comment on the
+    relevant file, plus a summary as the review body.
+    """
+    import subprocess
+
+    from .report import format_verdict_badge
+
+    repo, pr_number = _parse_ref(pr_ref)
+
+    # gh api needs a full repos/{owner}/{repo} path — resolve from local git remote
+    if repo is None:
+        nwo_result = subprocess.run(
+            ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+            capture_output=True,
+            text=True,
+        )
+        if nwo_result.returncode != 0:
+            raise RuntimeError(
+                f"Cannot resolve repo for gh api: {nwo_result.stderr.strip()}"
+            )
+        repo = nwo_result.stdout.strip()
+
+    view_cmd = [
+        "gh",
+        "pr",
+        "view",
+        str(pr_number),
+        "--repo",
+        repo,
+        "--json",
+        "headRefOid",
+    ]
+    view_result = subprocess.run(view_cmd, capture_output=True, text=True)
+    if view_result.returncode != 0:
+        raise RuntimeError(f"Failed to get PR head SHA: {view_result.stderr.strip()}")
+    head_sha = json.loads(view_result.stdout)["headRefOid"]
+
+    file_hunks = _parse_diff_hunks(diff_content)
+
+    comments = []
+    seen_changes: set[str] = set()
+    for mr in review_result.reviews:
+        for change in mr.changes:
+            if change.verdict not in (Verdict.CONCERN, Verdict.BLOCK):
+                continue
+            if change.change_id in seen_changes:
+                continue
+            seen_changes.add(change.change_id)
+
+            parts = change.change_id.split(":")
+            file_path = parts[0]
+            func_name = parts[1] if len(parts) > 1 else None
+
+            hunks = file_hunks.get(file_path)
+            if not hunks:
+                continue
+            line = _find_line_for_change(hunks, func_name)
+            if line is None:
+                continue
+
+            badge = format_verdict_badge(change.verdict)
+            body_parts = [f"**{badge} {change.verdict.value}**"]
+            axes = []
+            if change.correctness and change.correctness.value != "VALID":
+                axes.append(f"Correctness: {change.correctness.value}")
+            if change.test_coverage and change.test_coverage.value != "COVERED":
+                axes.append(f"Tests: {change.test_coverage.value}")
+            if change.integration and change.integration.value != "WIRED":
+                axes.append(f"Integration: {change.integration.value}")
+            if axes:
+                body_parts.append(" · ".join(axes))
+            if change.reasoning:
+                body_parts.append("")
+                body_parts.append(change.reasoning)
+
+            comments.append(
+                {
+                    "path": file_path,
+                    "line": line,
+                    "body": "\n".join(body_parts),
+                }
+            )
+
+    if not comments:
+        return
+
+    api_path = f"repos/{repo}/pulls/{pr_number}/reviews"
+
+    review_payload = {
+        "commit_id": head_sha,
+        "body": f"Code review: {review_result.gate.value} — {len(comments)} finding(s)",
+        "event": "COMMENT",
+        "comments": comments,
+    }
+
+    payload_json = json.dumps(review_payload)
+
+    cmd = [
+        "gh",
+        "api",
+        "--method",
+        "POST",
+        api_path,
+        "--input",
+        "-",
+    ]
+
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        input=payload_json,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"gh api review failed: {result.stderr.strip()}")
 
 
 def _fetch_ci_status(pr_ref: str) -> str | None:
@@ -1108,6 +1298,12 @@ def cmd_review(args) -> None:
             print(f"Posted review as comment on {diff_ref}", file=sys.stderr)
         except RuntimeError as e:
             print(f"Error posting comment: {e}", file=sys.stderr)
+
+        try:
+            post_pr_review(pr, result, diff_content)
+            print(f"Posted inline review on {diff_ref}", file=sys.stderr)
+        except Exception as e:
+            print(f"Error posting inline review: {e}", file=sys.stderr)
 
     gate_code = {
         Verdict.PASS: 0,
