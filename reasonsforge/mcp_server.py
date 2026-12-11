@@ -5,7 +5,7 @@ Usage:
     reasonsforge-mcp --db /path/to/reasons.db             # explicit path
     REASONSFORGE_DB=/path/to/reasons.db reasonsforge-mcp   # explicit path
     reasonsforge-mcp --log-to-stderr                       # enable stderr logs
-    reasonsforge-mcp --log-to-file /path/to/mcp.log        # enable file logs
+    reasonsforge-mcp --log-dir /path/to/logs                # per-process daily files
     reasonsforge-mcp --log-level DEBUG --log-to-stderr     # set verbosity
 
 Add to Claude Code:
@@ -21,6 +21,7 @@ import os
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -137,17 +138,67 @@ def _log_tool_call(func):
     return wrapped
 
 
-def _configure_logging(level: str, log_file: str | None = None) -> None:
-    """Write timestamped MCP operational logs away from protocol stdout."""
+def _utc_log_date() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _process_id() -> int:
+    return os.getpid()
+
+
+class _DailyProcessFileHandler(logging.Handler):
+    """Write each process's logs to a separate file for each UTC day."""
+
+    terminator = "\n"
+
+    def __init__(self, log_dir: str):
+        super().__init__()
+        self.log_dir = Path(log_dir).expanduser().absolute()
+        self._log_date: str | None = None
+        self._stream = None
+
+    def _open_for_date(self, log_date: str) -> None:
+        if self._stream is not None:
+            self._stream.close()
+        self.log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self.log_dir / f"reasonsforge-mcp-{_process_id()}-{log_date}.log"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            self._stream = os.fdopen(fd, "a", encoding="utf-8")
+            fd = -1
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        self._log_date = log_date
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            log_date = _utc_log_date()
+            if log_date != self._log_date:
+                self._open_for_date(log_date)
+            self._stream.write(self.format(record) + self.terminator)
+            self._stream.flush()
+        except Exception:
+            self.handleError(record)
+
+    def close(self) -> None:
+        try:
+            if self._stream is not None:
+                self._stream.close()
+                self._stream = None
+        finally:
+            super().close()
+
+
+def _configure_logging(level: str, log_dir: str | None = None) -> None:
+    """Write timestamped MCP logs to per-process daily files or stderr."""
     for old_handler in _logger.handlers[:]:
         _logger.removeHandler(old_handler)
         old_handler.close()
 
-    if log_file:
-        path = Path(log_file).expanduser().absolute()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(path, mode="a", encoding="utf-8")
-        os.chmod(path, 0o600)
+    if log_dir:
+        handler = _DailyProcessFileHandler(log_dir)
     else:
         handler = logging.StreamHandler(sys.stderr)
     formatter = logging.Formatter(
@@ -491,20 +542,27 @@ def main():
         help="Write operational logs to stderr (the default)",
     )
     log_destination.add_argument(
-        "--log-to-file",
-        metavar="FILE",
-        help="Append operational logs to FILE instead of stderr",
+        "--log-dir",
+        metavar="DIRECTORY",
+        help="Write per-process daily log files to DIRECTORY",
     )
     args = parser.parse_args()
 
     _db = os.path.abspath(args.db) if args.db else _find_db()
-    if args.log_to_file:
-        _configure_logging(args.log_level, log_file=args.log_to_file)
+    if args.log_dir:
+        _configure_logging(args.log_level, log_dir=args.log_dir)
     elif args.log_to_stderr:
         _configure_logging(args.log_level)
     else:
         _disable_logging()
-    _logger.info("server_started db=%s", _db)
+    destination = args.log_dir or ("stderr" if args.log_to_stderr else "disabled")
+    _logger.log(
+        _logger.getEffectiveLevel(),
+        "server_started db=%s log_level=%s log_destination=%s",
+        _db,
+        args.log_level,
+        destination,
+    )
     mcp.run()
 
 
