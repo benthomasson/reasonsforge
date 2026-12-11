@@ -144,31 +144,69 @@ def post_pr_comment(pr_ref: str, body: str) -> None:
         raise RuntimeError(f"gh pr comment failed: {result.stderr.strip()}")
 
 
-def _parse_diff_line_map(diff_content: str) -> dict[str, int]:
-    """Parse unified diff to find the first changed line per file.
+class _DiffHunk:
+    __slots__ = ("function_context", "first_changed_line")
 
-    Returns dict of file_path -> first new-side line number with a change.
+    def __init__(self, function_context: str | None, first_changed_line: int):
+        self.function_context = function_context
+        self.first_changed_line = first_changed_line
+
+
+def _parse_diff_hunks(diff_content: str) -> dict[str, list[_DiffHunk]]:
+    """Parse unified diff to extract hunks with function context per file.
+
+    Returns dict of file_path -> list of DiffHunks, each with the git-detected
+    function context from the @@ header and the first changed line number.
     """
     current_file = None
-    line_map: dict[str, int] = {}
+    hunks: dict[str, list[_DiffHunk]] = {}
     new_line = 0
+    current_context: str | None = None
+    hunk_recorded = False
 
     for line in diff_content.splitlines():
         if line.startswith("diff --git"):
             current_file = None
         elif line.startswith("+++ b/"):
             current_file = line[6:]
+            if current_file not in hunks:
+                hunks[current_file] = []
         elif line.startswith("@@ ") and current_file:
             m = re.search(r"\+(\d+)", line)
             if m:
                 new_line = int(m.group(1))
-        elif current_file and current_file not in line_map:
+            ctx_match = re.search(r"^@@\s[^@]+@@\s*(.+)$", line)
+            current_context = ctx_match.group(1).strip() if ctx_match else None
+            hunk_recorded = False
+        elif current_file and not hunk_recorded:
             if line.startswith("+") and not line.startswith("+++"):
-                line_map[current_file] = new_line
+                hunks[current_file].append(_DiffHunk(current_context, new_line))
+                hunk_recorded = True
+            if not line.startswith("-"):
+                new_line += 1
+        elif current_file:
             if not line.startswith("-"):
                 new_line += 1
 
-    return line_map
+    return hunks
+
+
+def _find_line_for_change(
+    hunks: list[_DiffHunk],
+    func_name: str | None,
+) -> int | None:
+    """Find the best diff line for a function name.
+
+    Matches against git's function context in @@ headers first,
+    falls back to the first hunk's changed line.
+    """
+    if func_name:
+        for hunk in hunks:
+            if hunk.function_context and func_name in hunk.function_context:
+                return hunk.first_changed_line
+    if hunks:
+        return hunks[0].first_changed_line
+    return None
 
 
 def post_pr_review(
@@ -215,17 +253,26 @@ def post_pr_review(
         raise RuntimeError(f"Failed to get PR head SHA: {view_result.stderr.strip()}")
     head_sha = json.loads(view_result.stdout)["headRefOid"]
 
-    line_map = _parse_diff_line_map(diff_content)
+    file_hunks = _parse_diff_hunks(diff_content)
 
     comments = []
+    seen_changes: set[str] = set()
     for mr in review_result.reviews:
         for change in mr.changes:
             if change.verdict not in (Verdict.CONCERN, Verdict.BLOCK):
                 continue
+            if change.change_id in seen_changes:
+                continue
+            seen_changes.add(change.change_id)
 
-            file_path = change.change_id.split(":")[0]
+            parts = change.change_id.split(":")
+            file_path = parts[0]
+            func_name = parts[1] if len(parts) > 1 else None
 
-            line = line_map.get(file_path)
+            hunks = file_hunks.get(file_path)
+            if not hunks:
+                continue
+            line = _find_line_for_change(hunks, func_name)
             if line is None:
                 continue
 
