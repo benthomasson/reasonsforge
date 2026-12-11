@@ -23,6 +23,13 @@ def _add_common_pipeline_args(p):
         help="Tool-call search rounds per derive (0=disabled)",
     )
     p.add_argument("--timeout", type=int, default=600, help="LLM timeout (s)")
+    p.add_argument(
+        "--min-depth",
+        type=int,
+        default=None,
+        dest="min_depth",
+        help="Only derive from beliefs at this depth or deeper",
+    )
     p.add_argument("--output", default="reasons.db", help="Output database path")
     p.add_argument(
         "--no-auto-accept",
@@ -2212,6 +2219,13 @@ def register_forge_commands(parent_subparsers):
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--domain", help="Domain description for derive context")
     p.add_argument("--namespace", default=None)
+    p.add_argument(
+        "--min-depth",
+        type=int,
+        default=None,
+        dest="min_depth",
+        help="Only derive from beliefs at this depth or deeper",
+    )
     p.add_argument(
         "--no-verify-dedup",
         action="store_false",

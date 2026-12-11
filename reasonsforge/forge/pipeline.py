@@ -229,7 +229,11 @@ def _stage_derive(args, round_label=""):
                 else:
                     nodes = {k: v for k, v in nodes.items() if k.startswith(f"{ns}:")}
 
-            prompt, stats = build_prompt(nodes, domain=args.domain)
+            prompt, stats = build_prompt(
+                nodes,
+                domain=args.domain,
+                min_depth=getattr(args, "min_depth", None),
+            )
             print(
                 f"{prefix}  Network: {stats['total_in']} IN, "
                 f"{stats['total_derived']} derived, depth {stats['max_depth']}",
@@ -943,12 +947,11 @@ def _run_convergence_loop(
                 on_stage(cycle, 6, "start")
             t0 = time.monotonic()
             repair_result = _stage_repair(args, review_result, round_label=label)
-            repair_failed = (
-                isinstance(repair_result, dict) and repair_result.get("failed", False)
+            repair_failed = isinstance(repair_result, dict) and repair_result.get(
+                "failed", False
             )
-            repair_interrupted = (
-                isinstance(repair_result, dict)
-                and repair_result.get("interrupted", False)
+            repair_interrupted = isinstance(repair_result, dict) and repair_result.get(
+                "interrupted", False
             )
             elapsed = time.monotonic() - t0
             linked = (
@@ -988,11 +991,11 @@ def _run_convergence_loop(
             on_stage(cycle, 7, "start")
         t0 = time.monotonic()
         dedup_result = _stage_deduplicate(args, round_label=label)
-        dedup_failed = (
-            isinstance(dedup_result, dict) and dedup_result.get("failed", False)
+        dedup_failed = isinstance(dedup_result, dict) and dedup_result.get(
+            "failed", False
         )
-        dedup_interrupted = (
-            isinstance(dedup_result, dict) and dedup_result.get("interrupted", False)
+        dedup_interrupted = isinstance(dedup_result, dict) and dedup_result.get(
+            "interrupted", False
         )
         elapsed = time.monotonic() - t0
         print(f"  DEDUPLICATE took {_fmt_duration(elapsed)}", file=sys.stderr)
@@ -1014,6 +1017,8 @@ def _run_convergence_loop(
             or derive_interrupted
             or review_failed
             or review_interrupted
+            or repair_failed
+            or repair_interrupted
             or dedup_failed
             or dedup_interrupted
             or rederive_failed
@@ -1027,7 +1032,12 @@ def _run_convergence_loop(
             or dedup_interrupted
             or rederive_interrupted
         )
-        if not cycle_incomplete and invalid_count == 0 and added == 0 and rederived == 0:
+        if (
+            not cycle_incomplete
+            and invalid_count == 0
+            and added == 0
+            and rederived == 0
+        ):
             print(
                 f"\nConverged after {cycle} cycles "
                 f"(0 invalids, 0 new derivations, 0 re-derived)",
@@ -1067,6 +1077,9 @@ def cmd_derive_review_repair(args):
     if ns is not None:
         label = "non-namespaced" if ns == "" else f"{ns}:*"
         print(f"Namespace filter: {label}", file=sys.stderr)
+    min_depth = getattr(args, "min_depth", None)
+    if min_depth is not None:
+        print(f"Min depth filter: {min_depth}", file=sys.stderr)
     print(file=sys.stderr)
 
     step_names = [STAGE_NAMES[i] for i in range(4, 8)]
