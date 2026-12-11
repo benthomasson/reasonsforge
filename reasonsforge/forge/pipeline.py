@@ -208,6 +208,7 @@ def _stage_derive(args, round_label=""):
     interrupted = False
     prefix = f"[{round_label}] " if round_label else ""
     search_rounds = getattr(args, "search_rounds", 0)
+    challenge_target = getattr(args, "challenge", None)
 
     try:
         for derive_round in range(1, args.max_derive_rounds + 1):
@@ -229,18 +230,46 @@ def _stage_derive(args, round_label=""):
                 else:
                     nodes = {k: v for k, v in nodes.items() if k.startswith(f"{ns}:")}
 
-            prompt, stats = build_prompt(
-                nodes,
-                domain=args.domain,
-                min_depth=getattr(args, "min_depth", None),
-            )
-            print(
-                f"{prefix}  Network: {stats['total_in']} IN, "
-                f"{stats['total_derived']} derived, depth {stats['max_depth']}",
-                file=sys.stderr,
-            )
+            if challenge_target:
+                from reasonsforge.derive_tools import adversarial_derive
 
-            if search_rounds > 0:
+                print(
+                    f"{prefix}  Adversarial derive targeting `{challenge_target}`",
+                    file=sys.stderr,
+                )
+                try:
+                    proposals = adversarial_derive(
+                        challenge_target,
+                        model=args.model,
+                        db_path=REASONS_DB,
+                        domain=getattr(args, "domain", None),
+                        max_rounds=max(search_rounds, 3),
+                        timeout=args.timeout,
+                    )
+                except KeyError:
+                    print(
+                        f"{prefix}  Target `{challenge_target}` not found",
+                        file=sys.stderr,
+                    )
+                    failed = True
+                    break
+                except Exception as e:
+                    print(f"{prefix}  Adversarial derive error: {e}", file=sys.stderr)
+                    failed = True
+                    break
+            else:
+                prompt, stats = build_prompt(
+                    nodes,
+                    domain=args.domain,
+                    min_depth=getattr(args, "min_depth", None),
+                )
+                print(
+                    f"{prefix}  Network: {stats['total_in']} IN, "
+                    f"{stats['total_derived']} derived, depth {stats['max_depth']}",
+                    file=sys.stderr,
+                )
+
+            if not challenge_target and search_rounds > 0:
                 from reasonsforge.derive_tools import derive_with_tools
 
                 try:
@@ -255,7 +284,7 @@ def _stage_derive(args, round_label=""):
                     print(f"{prefix}  Derive error: {e}", file=sys.stderr)
                     failed = True
                     break
-            else:
+            elif not challenge_target:
                 try:
                     response = invoke_sync(
                         prompt, model=args.model, timeout=args.timeout
@@ -1080,6 +1109,9 @@ def cmd_derive_review_repair(args):
     min_depth = getattr(args, "min_depth", None)
     if min_depth is not None:
         print(f"Min depth filter: {min_depth}", file=sys.stderr)
+    challenge = getattr(args, "challenge", None)
+    if challenge is not None:
+        print(f"Challenge target: {challenge}", file=sys.stderr)
     print(file=sys.stderr)
 
     step_names = [STAGE_NAMES[i] for i in range(4, 8)]
@@ -1135,6 +1167,101 @@ def cmd_derive_review_repair(args):
     print(f"Converged: {'yes' if summary['converged'] else 'no'}", file=sys.stderr)
     summary["duration_seconds"] = round(total_elapsed, 2)
     report.complete(summary=summary)
+
+
+def cmd_challenge(args):
+    """Adversarial derive — find defeaters for a target belief."""
+    from .caffeinate import hold as _caffeinate
+
+    _caffeinate()
+
+    if not check_model_available(args.model):
+        print(f"Model not available: {args.model}", file=sys.stderr)
+        sys.exit(1)
+
+    if not Path(REASONS_DB).exists():
+        print(f"Reasons database not found: {REASONS_DB}", file=sys.stderr)
+        sys.exit(1)
+
+    from reasonsforge import api
+    from reasonsforge.derive_tools import (
+        adversarial_derive,
+        build_adversarial_prompt,
+    )
+    from reasonsforge.derive import validate_proposals, apply_proposals
+
+    target_id = args.target
+
+    try:
+        target = api.show_node(target_id, db_path=REASONS_DB)
+    except KeyError:
+        print(f"Belief not found: {target_id}", file=sys.stderr)
+        sys.exit(1)
+
+    print("=== Adversarial Derive ===", file=sys.stderr)
+    print(f"Target: {target_id} [{target['truth_value']}]", file=sys.stderr)
+    print(f"  {target['text']}", file=sys.stderr)
+    print(f"Model: {args.model}", file=sys.stderr)
+    print(f"Search rounds: {args.rounds}", file=sys.stderr)
+    print(file=sys.stderr)
+
+    if args.dry_run:
+        _, stats = build_adversarial_prompt(
+            target_id,
+            REASONS_DB,
+            domain=getattr(args, "domain", None),
+            budget=args.budget,
+        )
+        print("Prompt stats:", file=sys.stderr)
+        for k, v in stats.items():
+            print(f"  {k}: {v}", file=sys.stderr)
+        return
+
+    t0 = time.monotonic()
+    proposals = adversarial_derive(
+        target_id,
+        model=args.model,
+        db_path=REASONS_DB,
+        domain=getattr(args, "domain", None),
+        max_rounds=args.rounds,
+        timeout=args.timeout,
+        budget=args.budget,
+    )
+    if not proposals:
+        print("\nNo defeaters found.", file=sys.stderr)
+        return
+
+    data = api.export_network(db_path=REASONS_DB)
+    nodes = data.get("nodes", {})
+
+    valid, skipped = validate_proposals(proposals, nodes)
+    for p, reason in skipped:
+        print(f"  SKIP {p['id']}: {reason}", file=sys.stderr)
+
+    if not valid:
+        print("\nNo valid defeaters after validation.", file=sys.stderr)
+        return
+
+    results = apply_proposals(valid, db_path=REASONS_DB, model=args.model)
+    added_ids = [p["id"] for p, r in results if isinstance(r, dict)]
+
+    total_elapsed = time.monotonic() - t0
+    print("\n=== Results ===", file=sys.stderr)
+    print(f"Duration: {_fmt_duration(total_elapsed)}", file=sys.stderr)
+    print(f"Proposals: {len(proposals)}", file=sys.stderr)
+    print(f"Valid: {len(valid)}", file=sys.stderr)
+    print(f"Added: {len(added_ids)}", file=sys.stderr)
+
+    defeaters = [p for p in valid if target_id in p.get("unless", [])]
+    if defeaters:
+        print(f"\nDefeaters for `{target_id}`:", file=sys.stderr)
+        for d in defeaters:
+            status = "ADDED" if d["id"] in added_ids else "SKIPPED"
+            print(f"  [{status}] {d['id']}: {d['text']}", file=sys.stderr)
+            antes = ", ".join(d.get("antecedents", []))
+            print(f"    Antecedents: {antes}", file=sys.stderr)
+    else:
+        print("\nNo defeaters with target on Unless list.", file=sys.stderr)
 
 
 def cmd_pipeline(args):

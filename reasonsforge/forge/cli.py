@@ -2232,6 +2232,32 @@ def register_forge_commands(parent_subparsers):
         dest="verify_dedup",
         help="Skip LLM verification of dedup candidates (faster, less accurate)",
     )
+    p.add_argument(
+        "--challenge",
+        default=None,
+        help="Target belief ID to challenge (adversarial derive)",
+    )
+
+    # challenge
+    p = sub.add_parser(
+        "challenge", help="Adversarial derive — find defeaters for a target belief"
+    )
+    p.add_argument("target", help="Belief ID to challenge")
+    p.add_argument("--model", default="claude")
+    p.add_argument("--rounds", type=int, default=3, help="Tool-call search rounds")
+    p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("--domain", help="Domain description for context")
+    p.add_argument(
+        "--budget",
+        type=int,
+        default=200,
+        help="Max context beliefs in adversarial prompt",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show target info and prompt stats without running",
+    )
 
     # index-sources
     p = sub.add_parser("index-sources", help="Build FTS5 search index")
@@ -2292,5 +2318,6 @@ def register_forge_commands(parent_subparsers):
         ),
         "index-sources": lambda a: _lazy("index_sources", "cmd_index_sources")(a),
         "gaps": lambda a: _lazy("gaps", "cmd_gaps")(a),
+        "challenge": lambda a: _lazy("pipeline", "cmd_challenge")(a),
         "status": lambda a: _lazy("init_cmd", "cmd_status")(a),
     }
