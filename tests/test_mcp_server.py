@@ -95,8 +95,26 @@ class TestToolCallLogging:
         )
         assert "tool=search" in finished
         assert "duration_ms=" in finished
+        assert f"response_chars={len(result)}" in finished
+        assert f"response_bytes={len(result.encode('utf-8'))}" in finished
         assert query not in caplog.text
         assert capsys.readouterr().out == ""
+
+    def test_response_size_reports_utf8_bytes(self, db, caplog):
+        with (
+            caplog.at_level(logging.INFO, logger=mcp_server._logger.name),
+            patch.object(api, "search", return_value="💡"),
+        ):
+            result = mcp_server.search("unicode")
+
+        finished = next(
+            record.getMessage()
+            for record in caplog.records
+            if "tool_call_finished" in record.getMessage()
+        )
+        assert result == "💡"
+        assert "response_chars=1" in finished
+        assert "response_bytes=4" in finished
 
     def test_debug_logs_arguments_and_result(self, db, caplog):
         with caplog.at_level(logging.DEBUG, logger=mcp_server._logger.name):

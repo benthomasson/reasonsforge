@@ -78,8 +78,18 @@ def _returned_error(result) -> bool:
     return isinstance(data, dict) and "error" in data
 
 
+def _response_size(result) -> tuple[int, int]:
+    """Return character and UTF-8 byte lengths for a tool result."""
+    response_text = (
+        result
+        if isinstance(result, str)
+        else json.dumps(result, ensure_ascii=False, default=str)
+    )
+    return len(response_text), len(response_text.encode("utf-8"))
+
+
 def _log_tool_call(func):
-    """Log tool entry and outcome without recording tool arguments or results."""
+    """Log tool timing and response sizes; payloads are included only at DEBUG."""
 
     @wraps(func)
     def wrapped(*args, **kwargs):
@@ -119,6 +129,7 @@ def _log_tool_call(func):
 
         duration_ms = (time.perf_counter() - started) * 1000
         status = "error" if _returned_error(result) else "ok"
+        response_chars, response_bytes = _response_size(result)
         if _logger.isEnabledFor(logging.DEBUG):
             _logger.debug(
                 "tool_call_result request_id=%s tool=%s result=%s",
@@ -127,11 +138,14 @@ def _log_tool_call(func):
                 json.dumps(result, ensure_ascii=False, default=str),
             )
         _logger.info(
-            "tool_call_finished request_id=%s tool=%s status=%s duration_ms=%.3f",
+            "tool_call_finished request_id=%s tool=%s status=%s duration_ms=%.3f "
+            "response_chars=%d response_bytes=%d",
             request_id,
             func.__name__,
             status,
             duration_ms,
+            response_chars,
+            response_bytes,
         )
         return result
 
