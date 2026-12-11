@@ -13,7 +13,7 @@ from pathlib import Path
 from ..language import detect_language
 from ..git_utils import extract_changed_files, get_diff
 
-from . import Verdict
+from . import AggregateReview, Verdict
 from .aggregator import aggregate_reviews
 from .beliefs import filter_beliefs
 from .prompts import (
@@ -173,7 +173,7 @@ def _parse_diff_line_map(diff_content: str) -> dict[str, int]:
 
 def post_pr_review(
     pr_ref: str,
-    review_result,
+    review_result: AggregateReview,
     diff_content: str,
 ) -> None:
     """Post a GitHub pull request review with inline comments.
@@ -183,12 +183,33 @@ def post_pr_review(
     """
     import subprocess
 
+    from .report import format_verdict_badge
+
     repo, pr_number = _parse_ref(pr_ref)
 
-    # Get head commit SHA
-    view_cmd = ["gh", "pr", "view", str(pr_number), "--json", "headRefOid"]
-    if repo:
-        view_cmd.extend(["--repo", repo])
+    # gh api needs a full repos/{owner}/{repo} path — resolve from local git remote
+    if repo is None:
+        nwo_result = subprocess.run(
+            ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+            capture_output=True,
+            text=True,
+        )
+        if nwo_result.returncode != 0:
+            raise RuntimeError(
+                f"Cannot resolve repo for gh api: {nwo_result.stderr.strip()}"
+            )
+        repo = nwo_result.stdout.strip()
+
+    view_cmd = [
+        "gh",
+        "pr",
+        "view",
+        str(pr_number),
+        "--repo",
+        repo,
+        "--json",
+        "headRefOid",
+    ]
     view_result = subprocess.run(view_cmd, capture_output=True, text=True)
     if view_result.returncode != 0:
         raise RuntimeError(f"Failed to get PR head SHA: {view_result.stderr.strip()}")
@@ -207,8 +228,6 @@ def post_pr_review(
             line = line_map.get(file_path)
             if line is None:
                 continue
-
-            from .report import format_verdict_badge
 
             badge = format_verdict_badge(change.verdict)
             body_parts = [f"**{badge} {change.verdict.value}**"]
@@ -236,11 +255,7 @@ def post_pr_review(
     if not comments:
         return
 
-    api_path = (
-        f"repos/{repo}/pulls/{pr_number}/reviews"
-        if repo
-        else f"pulls/{pr_number}/reviews"
-    )
+    api_path = f"repos/{repo}/pulls/{pr_number}/reviews"
 
     review_payload = {
         "commit_id": head_sha,
@@ -260,8 +275,6 @@ def post_pr_review(
         "--input",
         "-",
     ]
-    if repo:
-        cmd.extend(["--hostname", "github.com"])
 
     result = subprocess.run(
         cmd,
@@ -1241,8 +1254,6 @@ def cmd_review(args) -> None:
         try:
             post_pr_review(pr, result, diff_content)
             print(f"Posted inline review on {diff_ref}", file=sys.stderr)
-        except RuntimeError as e:
-            print(f"Error posting inline review: {e}", file=sys.stderr)
         except Exception as e:
             print(f"Error posting inline review: {e}", file=sys.stderr)
 
