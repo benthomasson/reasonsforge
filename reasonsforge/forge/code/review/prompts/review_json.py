@@ -41,6 +41,7 @@ Review each significant change (new file, modified function, etc.) and produce y
 
 ```json
 {{
+  "summary": "1-3 sentence executive summary of the review. What is the overall quality of this change? What are the most important findings, if any? Write for a human who will read only this paragraph.",
   "changes": [
     {{
       "id": "file_path or file_path:function_name",
