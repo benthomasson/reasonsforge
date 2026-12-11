@@ -1169,7 +1169,7 @@ def cmd_derive_review_repair(args):
     report.complete(summary=summary)
 
 
-def cmd_challenge(args):
+def cmd_adversarial(args):
     """Adversarial derive — find defeaters for a target belief."""
     from .caffeinate import hold as _caffeinate
 

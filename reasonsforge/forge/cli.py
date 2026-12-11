@@ -2238,9 +2238,9 @@ def register_forge_commands(parent_subparsers):
         help="Target belief ID to challenge (adversarial derive)",
     )
 
-    # challenge
+    # adversarial
     p = sub.add_parser(
-        "challenge", help="Adversarial derive — find defeaters for a target belief"
+        "adversarial", help="Adversarial derive — find defeaters for a target belief"
     )
     p.add_argument("target", help="Belief ID to challenge")
     p.add_argument("--model", default="claude")
@@ -2318,6 +2318,6 @@ def register_forge_commands(parent_subparsers):
         ),
         "index-sources": lambda a: _lazy("index_sources", "cmd_index_sources")(a),
         "gaps": lambda a: _lazy("gaps", "cmd_gaps")(a),
-        "challenge": lambda a: _lazy("pipeline", "cmd_challenge")(a),
+        "adversarial": lambda a: _lazy("pipeline", "cmd_adversarial")(a),
         "status": lambda a: _lazy("init_cmd", "cmd_status")(a),
     }
