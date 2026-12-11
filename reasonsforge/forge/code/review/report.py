@@ -1,6 +1,6 @@
 """Report generation for code review results."""
 
-from . import AggregateReview, ModelReview, Verdict
+from . import AggregateReview, ChangeVerdict, ModelReview, Verdict
 
 
 def format_verdict_badge(verdict: Verdict) -> str:
@@ -103,16 +103,22 @@ def format_pr_comment(review: AggregateReview, full_report: str | None = None) -
     if review.disagreements:
         lines.append(format_disagreements(review.disagreements))
 
-    findings = []
+    seen: dict[str, ChangeVerdict] = {}
     for mr in review.reviews:
         for change in mr.changes:
-            if change.verdict in (Verdict.CONCERN, Verdict.BLOCK):
-                findings.append((mr.model, change))
+            if change.verdict not in (Verdict.CONCERN, Verdict.BLOCK):
+                continue
+            existing = seen.get(change.change_id)
+            if existing is None or (
+                change.verdict == Verdict.BLOCK and existing.verdict != Verdict.BLOCK
+            ):
+                seen[change.change_id] = change
+    findings = list(seen.values())
 
     if findings:
         lines.append("## Findings")
         lines.append("")
-        for _model, change in findings:
+        for change in findings:
             badge = format_verdict_badge(change.verdict)
             lines.append(f"- **{change.change_id}** {badge}")
             axes = []
