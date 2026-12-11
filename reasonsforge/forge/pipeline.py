@@ -257,6 +257,9 @@ def _stage_derive(args, round_label=""):
                     print(f"{prefix}  Adversarial derive error: {e}", file=sys.stderr)
                     failed = True
                     break
+                # Adversarial uses full network for validation since
+                # proposals may reference beliefs outside namespace filter
+                nodes = data.get("nodes", {})
             else:
                 prompt, stats = build_prompt(
                     nodes,
@@ -326,6 +329,9 @@ def _stage_derive(args, round_label=""):
             total_added += len(added_ids)
             all_derived_ids.extend(added_ids)
             print(f"{prefix}  Added {len(added_ids)} beliefs", file=sys.stderr)
+
+            if challenge_target:
+                break
     except KeyboardInterrupt:
         interrupted = True
         print(
