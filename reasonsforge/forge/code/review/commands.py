@@ -145,11 +145,14 @@ def post_pr_comment(pr_ref: str, body: str) -> None:
 
 
 class _DiffHunk:
-    __slots__ = ("function_context", "first_changed_line")
+    __slots__ = ("function_context", "first_changed_line", "diff_position")
 
-    def __init__(self, function_context: str | None, first_changed_line: int):
+    def __init__(
+        self, function_context: str | None, first_changed_line: int, diff_position: int
+    ):
         self.function_context = function_context
         self.first_changed_line = first_changed_line
+        self.diff_position = diff_position
 
 
 def _parse_diff_hunks(diff_content: str) -> dict[str, list[_DiffHunk]]:
@@ -161,17 +164,20 @@ def _parse_diff_hunks(diff_content: str) -> dict[str, list[_DiffHunk]]:
     current_file = None
     hunks: dict[str, list[_DiffHunk]] = {}
     new_line = 0
+    diff_position = 0
     current_context: str | None = None
     hunk_recorded = False
 
     for line in diff_content.splitlines():
         if line.startswith("diff --git"):
             current_file = None
+            diff_position = 0
         elif line.startswith("+++ b/"):
             current_file = line[6:]
             if current_file not in hunks:
                 hunks[current_file] = []
         elif line.startswith("@@ ") and current_file:
+            diff_position += 1
             m = re.search(r"\+(\d+)", line)
             if m:
                 new_line = int(m.group(1))
@@ -179,33 +185,38 @@ def _parse_diff_hunks(diff_content: str) -> dict[str, list[_DiffHunk]]:
             current_context = ctx_match.group(1).strip() if ctx_match else None
             hunk_recorded = False
         elif current_file and not hunk_recorded:
+            diff_position += 1
             if line.startswith("+") and not line.startswith("+++"):
-                hunks[current_file].append(_DiffHunk(current_context, new_line))
+                hunks[current_file].append(
+                    _DiffHunk(current_context, new_line, diff_position)
+                )
                 hunk_recorded = True
             if not line.startswith("-"):
                 new_line += 1
         elif current_file:
+            diff_position += 1
             if not line.startswith("-"):
                 new_line += 1
 
     return hunks
 
 
-def _find_line_for_change(
+def _find_position_for_change(
     hunks: list[_DiffHunk],
     func_name: str | None,
 ) -> int | None:
-    """Find the best diff line for a function name.
+    """Find the best diff position for a function name.
 
-    Matches against git's function context in @@ headers first,
-    falls back to the first hunk's changed line.
+    Returns the 1-based offset within the file's diff (for the GitHub
+    reviews API ``position`` field). Matches against git's function
+    context in @@ headers first, falls back to the first hunk.
     """
     if func_name:
         for hunk in hunks:
             if hunk.function_context and func_name in hunk.function_context:
-                return hunk.first_changed_line
+                return hunk.diff_position
     if hunks:
-        return hunks[0].first_changed_line
+        return hunks[0].diff_position
     return None
 
 
@@ -272,8 +283,8 @@ def post_pr_review(
             hunks = file_hunks.get(file_path)
             if not hunks:
                 continue
-            line = _find_line_for_change(hunks, func_name)
-            if line is None:
+            position = _find_position_for_change(hunks, func_name)
+            if position is None:
                 continue
 
             badge = format_verdict_badge(change.verdict)
@@ -294,8 +305,7 @@ def post_pr_review(
             comments.append(
                 {
                     "path": file_path,
-                    "line": line,
-                    "side": "RIGHT",
+                    "position": position,
                     "body": "\n".join(body_parts),
                 }
             )
