@@ -209,6 +209,7 @@ def add_node(
     source_type: str = "",
     accepted_pr: str = "",
     model: str = "",
+    extra_metadata: dict | None = None,
     db_path: str = DEFAULT_DB,
     pg_conninfo=None,
     project_id=None,
@@ -325,6 +326,8 @@ def add_node(
             )
 
         metadata = {}
+        if extra_metadata:
+            metadata.update(extra_metadata)
         if access_tags:
             metadata["access_tags"] = sorted(set(access_tags))
         if example is not None:
@@ -2212,10 +2215,14 @@ def _validate_import_data(data: object) -> dict:
             )
         metadata = node_data.get("metadata", {})
         if not isinstance(metadata, dict):
-            raise ValueError(f"Metadata for imported node {node_id!r} must be an object")
+            raise ValueError(
+                f"Metadata for imported node {node_id!r} must be an object"
+            )
         justifications = node_data.get("justifications", [])
         if not isinstance(justifications, list):
-            raise ValueError(f"Justifications for imported node {node_id!r} must be a list")
+            raise ValueError(
+                f"Justifications for imported node {node_id!r} must be a list"
+            )
         for justification in justifications:
             if not isinstance(justification, dict):
                 raise ValueError(
@@ -2226,7 +2233,9 @@ def _validate_import_data(data: object) -> dict:
             if not isinstance(justification.get("content_hash", ""), str):
                 raise ValueError("Justification content_hash must be a string")
             if "type" not in justification:
-                raise ValueError(f"Justification for imported node {node_id!r} has no type")
+                raise ValueError(
+                    f"Justification for imported node {node_id!r} has no type"
+                )
             Justification(
                 type=justification["type"],
                 antecedents=justification.get("antecedents", []),
@@ -2246,7 +2255,9 @@ def _validate_import_data(data: object) -> dict:
         if not isinstance(nogood_nodes, list) or not all(
             isinstance(node, str) and node for node in nogood_nodes
         ):
-            raise ValueError("Imported nogood nodes must be a list of non-empty strings")
+            raise ValueError(
+                "Imported nogood nodes must be a list of non-empty strings"
+            )
     return data
 
 
@@ -5231,9 +5242,7 @@ def review_beliefs(
     insufficient = sum(1 for r in results if not r.get("sufficient", True))
     unnecessary = sum(1 for r in results if not r.get("necessary", True))
     reviewed_ids = {
-        result_id
-        for r in results
-        if (result_id := _review_result_id(r)) is not None
+        result_id for r in results if (result_id := _review_result_id(r)) is not None
     }
     complete = reviewed_ids >= set(review_ids)
 

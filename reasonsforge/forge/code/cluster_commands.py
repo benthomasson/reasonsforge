@@ -317,7 +317,11 @@ def cmd_cluster_derive(args):
                 min_depth=None,
             )
             t0 = time.monotonic()
-            summary = _run_convergence_loop(drr_args, rounds)
+            summary = _run_convergence_loop(
+                drr_args,
+                rounds,
+                extra_metadata={"cluster_id": cluster_id},
+            )
             elapsed = time.monotonic() - t0
         finally:
             os.chdir(original_dir)
@@ -399,7 +403,11 @@ def _derive_cluster_worker(
         verify_dedup=True,
         min_depth=None,
     )
-    summary = _run_convergence_loop(drr_args, rounds)
+    summary = _run_convergence_loop(
+        drr_args,
+        rounds,
+        extra_metadata={"cluster_id": cluster_id},
+    )
 
     if summary["total_derived"] > 0:
         export_path = os.path.join(work_dir, "network.json")

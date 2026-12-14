@@ -762,13 +762,14 @@ def validate_proposals(proposals, nodes):
     return valid, skipped
 
 
-def apply_proposals(valid, db_path="reasons.db", model=""):
+def apply_proposals(valid, db_path="reasons.db", model="", extra_metadata=None):
     """Add valid proposals to the reasons database.
 
     Args:
         valid: List of validated proposal dicts.
         db_path: Path to reasons database.
         model: LLM model that generated the proposals.
+        extra_metadata: Additional metadata to attach to each belief (e.g. cluster_id).
 
     Returns list of (proposal, result_dict_or_error_string).
     """
@@ -786,6 +787,7 @@ def apply_proposals(valid, db_path="reasons.db", model=""):
                 source_type="derived",
                 any_mode=p.get("mode") == "any",
                 model=model,
+                extra_metadata=extra_metadata,
                 db_path=db_path,
             )
             results.append((p, result))

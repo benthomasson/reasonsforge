@@ -189,7 +189,7 @@ def _stage_extract(args):
     return True
 
 
-def _stage_derive(args, round_label=""):
+def _stage_derive(args, round_label="", extra_metadata=None):
     """Stage 4: Derive new beliefs until saturated or max rounds hit.
 
     Returns (total_added, derived_ids) — count and list of IDs added this stage.
@@ -315,7 +315,12 @@ def _stage_derive(args, round_label=""):
                     print(f"{prefix}  Saturated (no valid proposals)", file=sys.stderr)
                     break
 
-                results = apply_proposals(valid, db_path=REASONS_DB, model=args.model)
+                results = apply_proposals(
+                    valid,
+                    db_path=REASONS_DB,
+                    model=args.model,
+                    extra_metadata=extra_metadata,
+                )
             except KeyboardInterrupt:
                 interrupted = True
                 print(f"\n{prefix}  Ending derive early", file=sys.stderr)
@@ -905,7 +910,12 @@ def _stage_index(args):
 
 
 def _run_convergence_loop(
-    args, rounds, start_cycle=1, total_rounds=None, on_stage=None
+    args,
+    rounds,
+    start_cycle=1,
+    total_rounds=None,
+    on_stage=None,
+    extra_metadata=None,
 ):
     """Run derive -> review -> repair -> dedup until convergence.
 
@@ -943,7 +953,9 @@ def _run_convergence_loop(
         if on_stage:
             on_stage(cycle, 4, "start")
         t0 = time.monotonic()
-        derive_result = _stage_derive(args, round_label=label)
+        derive_result = _stage_derive(
+            args, round_label=label, extra_metadata=extra_metadata
+        )
         added, derived_ids = derive_result
         derive_failed = getattr(derive_result, "failed", False)
         derive_interrupted = getattr(derive_result, "interrupted", False)
