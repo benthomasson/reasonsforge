@@ -44,8 +44,7 @@ def _append_jsonl(filename: str, record: dict[str, Any]) -> None:
             finally:
                 if fd >= 0:
                     os.close(fd)
-    except OSError:
-        # Inference should still work if the local log directory is unavailable.
+    except Exception:
         return
 
 
