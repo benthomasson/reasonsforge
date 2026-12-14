@@ -135,6 +135,17 @@ OBSERVATIONS_PATTERN = re.compile(
 )
 
 
+def parse_summary(response: str) -> str:
+    match = re.search(
+        r"\*\*Summary\*\*:?\s*(.*?)(?=\n###|\n##|$)",
+        response,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if match:
+        return match.group(1).strip()
+    return ""
+
+
 def parse_self_review(response: str) -> SelfReview | None:
     match = SELF_REVIEW_PATTERN.search(response)
     if not match:
@@ -206,6 +217,7 @@ def parse_review_response(model: str, response: str) -> ModelReview:
     if not changes:
         gate = Verdict.CONCERN
 
+    summary = parse_summary(response)
     self_review = parse_self_review(response)
     feature_requests = parse_feature_requests(response)
 
@@ -214,6 +226,7 @@ def parse_review_response(model: str, response: str) -> ModelReview:
         gate=gate,
         changes=changes,
         raw_response=response,
+        summary=summary,
         self_review=self_review,
         feature_requests=feature_requests,
     )

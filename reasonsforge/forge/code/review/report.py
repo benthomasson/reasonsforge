@@ -16,6 +16,11 @@ def format_verdict_badge(verdict: Verdict) -> str:
 def format_model_review(review: ModelReview) -> str:
     lines = [f"## {review.model} {format_verdict_badge(review.gate)}", ""]
 
+    if review.summary:
+        lines.append(f"**Summary:** {review.summary}")
+        lines.append("")
+        lines.append("")
+
     if not review.changes and review.raw_response:
         lines.append(review.raw_response.strip())
         lines.append("")
@@ -99,6 +104,11 @@ def format_pr_comment(review: AggregateReview, full_report: str | None = None) -
         f"**Models:** {', '.join(review.models)}",
         "",
     ]
+
+    summaries = [mr.summary for mr in review.reviews if mr.summary]
+    if summaries:
+        lines.append(summaries[0])
+        lines.append("")
 
     if review.disagreements:
         lines.append(format_disagreements(review.disagreements))

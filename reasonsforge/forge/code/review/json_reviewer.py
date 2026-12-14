@@ -81,11 +81,16 @@ def parse_json_review(model: str, response: str) -> ModelReview:
     if not isinstance(feature_requests, list):
         feature_requests = []
 
+    summary = data.get("summary", "")
+    if not isinstance(summary, str):
+        summary = ""
+
     return ModelReview(
         model=model,
         gate=gate,
         changes=changes,
         raw_response=response,
+        summary=summary,
         self_review=self_review,
         feature_requests=feature_requests,
     )
@@ -168,6 +173,11 @@ def format_json_review_report(
     for review in reviews:
         lines.append(f"## {review.model} [{review.gate.value}]")
         lines.append("")
+
+        if review.summary:
+            lines.append(f"**Summary:** {review.summary}")
+            lines.append("")
+            lines.append("")
 
         if not review.changes and review.raw_response:
             lines.append(review.raw_response.strip())
