@@ -295,6 +295,7 @@ def post_pr_review(
                 {
                     "path": file_path,
                     "line": line,
+                    "side": "RIGHT",
                     "body": "\n".join(body_parts),
                 }
             )
