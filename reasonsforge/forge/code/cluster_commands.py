@@ -359,12 +359,20 @@ def cmd_cluster_derive(args):
         skipped = result.get("nodes_skipped", 0)
         nogoods = result.get("nogoods_imported", 0)
 
+        # Update clusters.json with new belief IDs
+        new_in_cluster = _update_clusters_json(clusters_path, cluster_id, export_path)
+
         print(file=sys.stderr)
         print(f"=== Cluster Derive Complete: C{cluster_id} ===", file=sys.stderr)
         print(f"Imported: {imported} new beliefs", file=sys.stderr)
         print(f"Skipped: {skipped} existing beliefs", file=sys.stderr)
         if nogoods:
             print(f"Nogoods: {nogoods}", file=sys.stderr)
+        if new_in_cluster:
+            print(
+                f"Cluster updated: +{new_in_cluster} belief IDs in clusters.json",
+                file=sys.stderr,
+            )
 
     if work_dir:
         work = os.path.abspath(work_dir)
@@ -550,6 +558,7 @@ def cmd_cluster_batch_derive(args):
     print(file=sys.stderr)
     print("Phase 2: Sequential merge...", file=sys.stderr)
     total_imported = 0
+    total_cluster_updated = 0
     for wd in completed_work_dirs:
         network_path = os.path.join(wd, "network.json")
         if not os.path.exists(network_path):
@@ -558,7 +567,12 @@ def cmd_cluster_batch_derive(args):
         imported = result.get("nodes_imported", 0)
         total_imported += imported
         cluster_name = os.path.basename(wd)
-        print(f"  {cluster_name}: {imported} new beliefs", file=sys.stderr)
+        # Extract cluster ID from work dir name (e.g. "C36" → 36)
+        cid = int(cluster_name.lstrip("C"))
+        new_in_cluster = _update_clusters_json(clusters_path, cid, network_path)
+        total_cluster_updated += new_in_cluster
+        extra = f", +{new_in_cluster} in cluster" if new_in_cluster else ""
+        print(f"  {cluster_name}: {imported} new beliefs{extra}", file=sys.stderr)
 
     total_elapsed = time.monotonic() - t0
     print(file=sys.stderr)
@@ -567,7 +581,41 @@ def cmd_cluster_batch_derive(args):
     if failed:
         print(f"Failed: {failed}", file=sys.stderr)
     print(f"Total imported: {total_imported} new beliefs", file=sys.stderr)
+    if total_cluster_updated:
+        print(
+            f"Clusters updated: +{total_cluster_updated} belief IDs in clusters.json",
+            file=sys.stderr,
+        )
     print(f"Duration: {_fmt_duration(total_elapsed)}", file=sys.stderr)
+
+
+def _update_clusters_json(clusters_path, cluster_id, network_json_path):
+    """Add newly derived belief IDs to the cluster's entry in clusters.json.
+
+    Returns the number of new IDs added, or 0 if clusters.json doesn't exist.
+    """
+    if not os.path.exists(clusters_path) or not os.path.exists(network_json_path):
+        return 0
+
+    with open(network_json_path) as f:
+        network = json.load(f)
+    derived_ids = set(network.get("nodes", {}).keys())
+
+    with open(clusters_path) as f:
+        data = json.load(f)
+
+    for c in data["clusters"]:
+        if c["id"] == cluster_id:
+            existing = set(c["belief_ids"])
+            new_ids = sorted(derived_ids - existing)
+            if new_ids:
+                c["belief_ids"].extend(new_ids)
+                c["size"] = len(c["belief_ids"])
+            with open(clusters_path, "w") as f:
+                json.dump(data, f, indent=2)
+            return len(new_ids)
+
+    return 0
 
 
 def _extract_cluster(source_db, cluster, target_path):
