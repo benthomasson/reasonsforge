@@ -289,9 +289,9 @@ def _stage_derive(args, round_label=""):
 
                 try:
                     if search_rounds > 0:
-                        from reasonsforge.derive_tools import derive_with_tools
-
                         from concurrent.futures import ThreadPoolExecutor, as_completed
+
+                        from reasonsforge.derive_tools import derive_with_tools
 
                         proposals = []
                         with ThreadPoolExecutor(max_workers=parallel) as pool:
@@ -307,9 +307,15 @@ def _stage_derive(args, round_label=""):
                                 for p in prompts
                             ]
                             for f in as_completed(futures):
-                                result = f.result()
-                                if result:
-                                    proposals.extend(result)
+                                try:
+                                    result = f.result()
+                                    if result:
+                                        proposals.extend(result)
+                                except Exception as e:
+                                    print(
+                                        f"{prefix}  Worker error: {e}",
+                                        file=sys.stderr,
+                                    )
                     else:
                         from reasonsforge.forge.llm import invoke_concurrent_sync
 
