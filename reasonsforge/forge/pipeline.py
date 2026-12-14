@@ -266,10 +266,22 @@ def _stage_derive(args, round_label=""):
                 # proposals may reference beliefs outside namespace filter
                 nodes = data.get("nodes", {})
             elif parallel > 1:
+                # Build one prompt without sampling to get network stats
+                _, stats = build_prompt(
+                    nodes,
+                    domain=args.domain,
+                    min_depth=getattr(args, "min_depth", None),
+                )
+                print(
+                    f"{prefix}  Network: {stats['total_in']} IN, "
+                    f"{stats['total_derived']} derived, depth {stats['max_depth']}",
+                    file=sys.stderr,
+                )
+                # Build N sampled prompts with different seeds
                 prompts = []
                 base_seed = hash((derive_round, round_label)) & 0xFFFFFFFF
                 for i in range(parallel):
-                    prompt, stats = build_prompt(
+                    prompt, _ = build_prompt(
                         nodes,
                         domain=args.domain,
                         min_depth=getattr(args, "min_depth", None),
@@ -277,11 +289,6 @@ def _stage_derive(args, round_label=""):
                         seed=base_seed + i,
                     )
                     prompts.append(prompt)
-                print(
-                    f"{prefix}  Network: {stats['total_in']} IN, "
-                    f"{stats['total_derived']} derived, depth {stats['max_depth']}",
-                    file=sys.stderr,
-                )
                 print(
                     f"{prefix}  Parallel: {parallel} workers, sampled prompts",
                     file=sys.stderr,
