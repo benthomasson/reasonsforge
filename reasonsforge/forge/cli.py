@@ -2246,6 +2246,12 @@ def register_forge_commands(parent_subparsers):
         dest="adversarial_target",
         help="Target belief ID for adversarial derive",
     )
+    p.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        help="Parallel derive workers per round (each samples different beliefs)",
+    )
 
     # adversarial
     p = sub.add_parser(

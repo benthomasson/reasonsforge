@@ -192,6 +192,10 @@ def _stage_extract(args):
 def _stage_derive(args, round_label=""):
     """Stage 4: Derive new beliefs until saturated or max rounds hit.
 
+    When ``parallel`` > 1, each derive round fires multiple LLM calls
+    concurrently, each with a different random sample of the belief
+    network.  Proposals are merged and deduplicated before validation.
+
     Returns (total_added, derived_ids) — count and list of IDs added this stage.
     """
     from reasonsforge.api import export_network
@@ -209,6 +213,7 @@ def _stage_derive(args, round_label=""):
     prefix = f"[{round_label}] " if round_label else ""
     search_rounds = getattr(args, "search_rounds", 0)
     challenge_target = getattr(args, "adversarial_target", None)
+    parallel = getattr(args, "parallel", 1)
 
     try:
         for derive_round in range(1, args.max_derive_rounds + 1):
@@ -260,6 +265,104 @@ def _stage_derive(args, round_label=""):
                 # Adversarial uses full network for validation since
                 # proposals may reference beliefs outside namespace filter
                 nodes = data.get("nodes", {})
+            elif parallel > 1:
+                # Build one prompt without sampling to get network stats
+                _, stats = build_prompt(
+                    nodes,
+                    domain=args.domain,
+                    min_depth=getattr(args, "min_depth", None),
+                )
+                print(
+                    f"{prefix}  Network: {stats['total_in']} IN, "
+                    f"{stats['total_derived']} derived, depth {stats['max_depth']}",
+                    file=sys.stderr,
+                )
+                # Build N sampled prompts with different seeds
+                prompts = []
+                base_seed = hash((derive_round, round_label)) & 0xFFFFFFFF
+                for i in range(parallel):
+                    prompt, _ = build_prompt(
+                        nodes,
+                        domain=args.domain,
+                        min_depth=getattr(args, "min_depth", None),
+                        sample=True,
+                        seed=base_seed + i,
+                    )
+                    prompts.append(prompt)
+                print(
+                    f"{prefix}  Parallel: {parallel} workers, sampled prompts",
+                    file=sys.stderr,
+                )
+
+                try:
+                    if search_rounds > 0:
+                        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+                        from reasonsforge.derive_tools import derive_with_tools
+
+                        proposals = []
+                        with ThreadPoolExecutor(max_workers=parallel) as pool:
+                            futures = [
+                                pool.submit(
+                                    derive_with_tools,
+                                    p,
+                                    model=args.model,
+                                    db_path=REASONS_DB,
+                                    max_rounds=search_rounds,
+                                    timeout=args.timeout,
+                                )
+                                for p in prompts
+                            ]
+                            for f in as_completed(futures):
+                                try:
+                                    result = f.result()
+                                    if result:
+                                        proposals.extend(result)
+                                except Exception as e:
+                                    print(
+                                        f"{prefix}  Worker error: {e}",
+                                        file=sys.stderr,
+                                    )
+                    else:
+                        from reasonsforge.forge.llm import invoke_concurrent_sync
+
+                        responses = invoke_concurrent_sync(
+                            prompts,
+                            model=args.model,
+                            timeout=args.timeout,
+                            max_concurrent=parallel,
+                        )
+                        proposals = []
+                        for resp in responses:
+                            if isinstance(resp, Exception):
+                                print(
+                                    f"{prefix}  Worker error: {resp}",
+                                    file=sys.stderr,
+                                )
+                                continue
+                            proposals.extend(parse_proposals(resp))
+                except KeyboardInterrupt:
+                    interrupted = True
+                    print(f"\n{prefix}  Ending derive early", file=sys.stderr)
+                    break
+                except Exception as e:
+                    print(f"{prefix}  Derive error: {e}", file=sys.stderr)
+                    failed = True
+                    break
+
+                # Deduplicate proposals by ID (first occurrence wins)
+                seen = set()
+                unique = []
+                for p in proposals:
+                    pid = p.get("id", "")
+                    if pid and pid not in seen:
+                        seen.add(pid)
+                        unique.append(p)
+                proposals = unique
+                print(
+                    f"{prefix}  Collected {len(proposals)} unique proposals from {parallel} workers",
+                    file=sys.stderr,
+                )
             else:
                 prompt, stats = build_prompt(
                     nodes,
@@ -272,7 +375,7 @@ def _stage_derive(args, round_label=""):
                     file=sys.stderr,
                 )
 
-            if not challenge_target and search_rounds > 0:
+            if not challenge_target and not (parallel > 1) and search_rounds > 0:
                 from reasonsforge.derive_tools import derive_with_tools
 
                 try:
@@ -287,7 +390,7 @@ def _stage_derive(args, round_label=""):
                     print(f"{prefix}  Derive error: {e}", file=sys.stderr)
                     failed = True
                     break
-            elif not challenge_target:
+            elif not challenge_target and not (parallel > 1):
                 try:
                     response = invoke_sync(
                         prompt, model=args.model, timeout=args.timeout
@@ -1118,6 +1221,9 @@ def cmd_derive_review_repair(args):
     adversarial = getattr(args, "adversarial_target", None)
     if adversarial is not None:
         print(f"Adversarial target: {adversarial}", file=sys.stderr)
+    parallel = getattr(args, "parallel", 1)
+    if parallel > 1:
+        print(f"Parallel derive workers: {parallel}", file=sys.stderr)
     print(file=sys.stderr)
 
     step_names = [STAGE_NAMES[i] for i in range(4, 8)]
