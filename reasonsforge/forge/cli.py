@@ -842,6 +842,11 @@ def register_forge_type_commands(parent_subparsers):
         "--force", action="store_true", help="Merge even without PASS verdict"
     )
     cs.add_argument(
+        "--expert-dir",
+        default=None,
+        help="Path to local expert KB directory (auto-detected from ~/repo-name if omitted)",
+    )
+    cs.add_argument(
         "--close-reason",
         default="completed",
         help="Reason for closing the issue (default: completed)",

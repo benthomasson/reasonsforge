@@ -5743,6 +5743,7 @@ def cmd_merge_pr(args):
     force = getattr(args, "force", False)
     close_reason = getattr(args, "close_reason", "completed")
     merge_method = getattr(args, "method", "squash")
+    expert_dir_arg = getattr(args, "expert_dir", None)
 
     if not pr_ref:
         print("Usage: reasonsforge code merge-pr <pr-number>", file=sys.stderr)
@@ -5808,17 +5809,24 @@ def cmd_merge_pr(args):
     if belief_id:
         expert_repo_slug = state.get("expert_repo")
         if expert_repo_slug:
-            # Find the expert KB directory — look for a local clone
+            # Find the expert KB directory — explicit flag or heuristic
             expert_dir = None
-            for candidate in [
-                os.path.expanduser(f"~/{expert_repo_slug.split('/')[-1]}"),
-                expert_repo_slug.split("/")[-1],
-            ]:
-                if os.path.isdir(candidate) and os.path.exists(
-                    os.path.join(candidate, "reasons.db")
-                ):
-                    expert_dir = os.path.abspath(candidate)
-                    break
+            if expert_dir_arg:
+                if os.path.isdir(expert_dir_arg):
+                    expert_dir = os.path.abspath(expert_dir_arg)
+                else:
+                    print(f"Error: --expert-dir {expert_dir_arg} not found", file=sys.stderr)
+                    sys.exit(1)
+            else:
+                for candidate in [
+                    os.path.expanduser(f"~/{expert_repo_slug.split('/')[-1]}"),
+                    expert_repo_slug.split("/")[-1],
+                ]:
+                    if os.path.isdir(candidate) and os.path.exists(
+                        os.path.join(candidate, "reasons.db")
+                    ):
+                        expert_dir = os.path.abspath(candidate)
+                        break
 
             if not expert_dir:
                 print(
