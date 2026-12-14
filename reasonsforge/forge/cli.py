@@ -801,6 +801,96 @@ def register_forge_type_commands(parent_subparsers):
         help="Model for agentic search (default: claude)",
     )
 
+    # code pr-status
+    cs = code_sub.add_parser(
+        "pr-status",
+        help="Show state of tracked PRs",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number or URL (omit for all)")
+    cs.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
+    # code pr-init
+    cs = code_sub.add_parser(
+        "pr-init",
+        help="Create a PR state file from a GitHub PR",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number, URL, or owner/repo#N")
+    cs.add_argument("--belief-id", default=None, help="Belief ID this PR fixes")
+    cs.add_argument(
+        "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
+    )
+    cs.add_argument("--issue-url", default=None, help="Associated GitHub issue URL")
+
+    # code merge-pr
+    cs = code_sub.add_parser(
+        "merge-pr",
+        help="Merge a reviewed PR and handle expert KB bookkeeping",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number or URL")
+    cs.add_argument(
+        "--dry-run", action="store_true", help="Show what would happen without acting"
+    )
+    cs.add_argument(
+        "--no-push", action="store_true", help="Skip pushing expert KB changes"
+    )
+    cs.add_argument(
+        "--force", action="store_true", help="Merge even without PASS verdict"
+    )
+    cs.add_argument(
+        "--close-reason",
+        default="completed",
+        help="Reason for closing the issue (default: completed)",
+    )
+    cs.add_argument(
+        "--method",
+        default="squash",
+        choices=["squash", "merge", "rebase"],
+        help="Merge method (default: squash)",
+    )
+
+    # code review-pr
+    cs = code_sub.add_parser(
+        "review-pr",
+        help="End-to-end PR review: clone, CI status, beliefs, review, comment",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number, URL, or owner/repo#N")
+    cs.add_argument(
+        "--expert-repo",
+        default=None,
+        help="Expert beliefs repo (owner/name) for belief-guided review",
+    )
+    cs.add_argument(
+        "-m",
+        "--model",
+        action="append",
+        default=None,
+        help="Model(s) to use (repeatable, default: claude)",
+    )
+    cs.add_argument(
+        "--no-comment",
+        action="store_true",
+        help="Skip posting review as PR comment",
+    )
+    cs.add_argument(
+        "--no-beliefs",
+        action="store_true",
+        help="Skip beliefs search even if expert repo is provided",
+    )
+    cs.add_argument(
+        "-d", "--output-dir", default=None, help="Directory to save review artifacts"
+    )
+    cs.add_argument(
+        "--max-iterations", type=int, default=2, help="Max observe/review iterations"
+    )
+    cs.add_argument(
+        "--github-issue", default=None, help="GitHub issue URL or number to check against"
+    )
+
     # code security-scan
     cs = code_sub.add_parser(
         "security-scan",
@@ -1741,6 +1831,10 @@ def _cmd_code(args):
         cmd_explain_function as _code_explain_func,
         cmd_file_issues as _code_file_issues,
         cmd_merge_fix as _code_merge_fix,
+        cmd_review_pr as _code_review_pr,
+        cmd_pr_status as _code_pr_status,
+        cmd_pr_init as _code_pr_init,
+        cmd_merge_pr as _code_merge_pr,
         cmd_init as _code_init,
         cmd_propose_beliefs as _code_propose,
         cmd_research as _code_research,
@@ -1790,6 +1884,10 @@ def _cmd_code(args):
         "fix-filenames": _code_fix_filenames,
         "rebase": _code_rebase,
         "beliefs": _code_beliefs,
+        "review-pr": _code_review_pr,
+        "pr-status": _code_pr_status,
+        "pr-init": _code_pr_init,
+        "merge-pr": _code_merge_pr,
         "security-scan": _code_security_scan,
     }
 
