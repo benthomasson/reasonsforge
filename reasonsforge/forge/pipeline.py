@@ -845,20 +845,27 @@ def _stage_rederive_superseded_impl(args, round_label=""):
             print(f"{prefix}  Failed to parse re-derive response", file=sys.stderr)
             continue
 
-        decision_ids = [
-            d.get("id") for d in decisions if isinstance(d, dict) and d.get("id")
-        ]
         casualty_ids = {c["node_id"] for c in batch}
-        if set(decision_ids) != casualty_ids or len(decision_ids) != len(casualty_ids):
+        seen = set()
+        matched = []
+        for d in decisions:
+            if not isinstance(d, dict):
+                continue
+            did = d.get("id", "")
+            if did in casualty_ids and did not in seen:
+                seen.add(did)
+                matched.append(d)
+        missing = casualty_ids - seen
+        if missing:
             failed = True
             print(
-                f"{prefix}  Incomplete re-derive response: expected "
-                f"{len(casualty_ids)} decisions, got {len(decision_ids)}",
+                f"{prefix}  Incomplete re-derive response: missing "
+                f"{len(missing)} of {len(casualty_ids)} decisions",
                 file=sys.stderr,
             )
             continue
 
-        for decision in decisions:
+        for decision in matched:
             if not isinstance(decision, dict):
                 failed = True
                 print(f"{prefix}  Invalid re-derive decision", file=sys.stderr)
