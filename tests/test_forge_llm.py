@@ -136,8 +136,8 @@ def test_openai_usage_details_are_logged(tmp_path, monkeypatch):
     monkeypatch.setenv("REASONSFORGE_LOGS_DIR", str(tmp_path))
 
     class Usage:
-        input_tokens = 12
-        output_tokens = 7
+        prompt_tokens = 12
+        completion_tokens = 7
 
         def model_dump(self, exclude_none=True):
             return {
@@ -149,16 +149,17 @@ def test_openai_usage_details_are_logged(tmp_path, monkeypatch):
             }
 
     response = SimpleNamespace(
-        output=[
+        choices=[
             SimpleNamespace(
-                type="message",
-                content=[SimpleNamespace(text="answer")],
+                message=SimpleNamespace(content="answer"),
             )
         ],
         usage=Usage(),
     )
     client = SimpleNamespace(
-        responses=SimpleNamespace(create=MagicMock(return_value=response))
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=MagicMock(return_value=response))
+        )
     )
     openai_module = SimpleNamespace(OpenAI=MagicMock(return_value=client))
 
