@@ -732,8 +732,8 @@ def _update_clusters_json(work_dir, network_json_path):
             if to_add:
                 c["belief_ids"].extend(to_add)
                 c["size"] = len(c["belief_ids"])
-            with open(clusters_file, "w") as f:
-                json.dump(data, f, indent=2)
+                with open(clusters_file, "w") as f:
+                    json.dump(data, f, indent=2)
             return len(to_add)
 
     return 0
