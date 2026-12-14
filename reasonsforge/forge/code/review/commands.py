@@ -1292,6 +1292,23 @@ def cmd_review(args) -> None:
     print(report)
 
     if comment:
+        if not any(mr.summary for mr in result.reviews):
+            from .prompts.summarize import build_summarize_prompt
+
+            print("\n=== Generating review summary ===", file=sys.stderr)
+            summarize_prompt = build_summarize_prompt(report)
+            summary_response = asyncio.run(run_model(observe_model, summarize_prompt))
+            summary_text = summary_response.strip()
+            if summary_text:
+                for mr in result.reviews:
+                    mr.summary = summary_text
+                    break
+                with open(
+                    os.path.join(output_dir, "summary-response.txt"), "w"
+                ) as f:
+                    f.write(summary_response)
+                print(f"Generated summary: {summary_text[:80]}...", file=sys.stderr)
+
         try:
             pr_comment = format_pr_comment(result, full_report=report)
             post_pr_comment(pr, pr_comment)

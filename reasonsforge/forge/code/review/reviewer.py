@@ -143,6 +143,13 @@ def parse_summary(response: str) -> str:
     )
     if match:
         return match.group(1).strip()
+    match = re.search(
+        r"##\s+Summary\s*\n+(.*?)(?=\n###|\n##|$)",
+        response,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if match:
+        return match.group(1).strip()
     return ""
 
 
