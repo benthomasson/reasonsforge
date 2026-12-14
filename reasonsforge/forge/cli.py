@@ -1639,6 +1639,14 @@ def register_forge_type_commands(parent_subparsers):
         help="List clusters that would be processed without running derive",
     )
 
+    cls = cluster_sub.add_parser(
+        "merge",
+        help="Merge a cluster workspace back to the parent network",
+    )
+    cls.add_argument(
+        "work_dir", help="Path to cluster workspace (must contain cluster-meta.json)"
+    )
+
     # run — sandbox wrapper (Phase 3)
     p = parent_subparsers.add_parser("run", help="Run a forge in a sandbox environment")
     p.add_argument(

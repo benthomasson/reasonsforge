@@ -24,9 +24,11 @@ def cmd_cluster(args):
         cmd_cluster_derive(args)
     elif action == "batch-derive":
         cmd_cluster_batch_derive(args)
+    elif action == "merge":
+        cmd_cluster_merge(args)
     else:
         print(
-            "Usage: reasonsforge cluster {discover,list,extract,derive,batch-derive}",
+            "Usage: reasonsforge cluster {discover,list,extract,derive,batch-derive,merge}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -301,6 +303,14 @@ def cmd_cluster_derive(args):
         else:
             print(f"Step 1/{step_total}: Extracting cluster...", file=sys.stderr)
             _extract_cluster(source_db, cluster, work_db)
+            _write_cluster_meta(
+                work,
+                cluster_id,
+                source_db,
+                clusters_path,
+                cluster["belief_ids"],
+                cluster.get("top_terms", []),
+            )
 
         # Step 2: Derive-review-repair
         print(f"Step 2/{step_total}: Running derive-review-repair...", file=sys.stderr)
@@ -355,12 +365,19 @@ def cmd_cluster_derive(args):
         skipped = result.get("nodes_skipped", 0)
         nogoods = result.get("nogoods_imported", 0)
 
+        new_in_cluster = _update_clusters_json(work, export_path)
+
         print(file=sys.stderr)
         print(f"=== Cluster Derive Complete: C{cluster_id} ===", file=sys.stderr)
         print(f"Imported: {imported} new beliefs", file=sys.stderr)
         print(f"Skipped: {skipped} existing beliefs", file=sys.stderr)
         if nogoods:
             print(f"Nogoods: {nogoods}", file=sys.stderr)
+        if new_in_cluster:
+            print(
+                f"Cluster updated: +{new_in_cluster} belief IDs in clusters.json",
+                file=sys.stderr,
+            )
 
     if work_dir:
         work = os.path.abspath(work_dir)
@@ -373,7 +390,14 @@ def cmd_cluster_derive(args):
 
 
 def _derive_cluster_worker(
-    cluster_id, source_db, cluster_data, model, rounds, max_derive_rounds, work_dir
+    cluster_id,
+    source_db,
+    cluster_data,
+    model,
+    rounds,
+    max_derive_rounds,
+    work_dir,
+    clusters_file=None,
 ):
     """Run extract-derive-export for one cluster. Runs in its own process."""
     from reasonsforge import api
@@ -387,6 +411,15 @@ def _derive_cluster_worker(
 
     if not Path(work_db).exists():
         _extract_cluster(source_db, cluster_data, work_db)
+        if clusters_file:
+            _write_cluster_meta(
+                work_dir,
+                cluster_id,
+                source_db,
+                clusters_file,
+                cluster_data["belief_ids"],
+                cluster_data.get("top_terms", []),
+            )
 
     os.chdir(work_dir)
     drr_args = Namespace(
@@ -514,6 +547,7 @@ def cmd_cluster_batch_derive(args):
                 rounds,
                 max_derive_rounds,
                 cluster_work,
+                clusters_file=clusters_path,
             )
             futures[future] = c
 
@@ -542,6 +576,7 @@ def cmd_cluster_batch_derive(args):
     print(file=sys.stderr)
     print("Phase 2: Sequential merge...", file=sys.stderr)
     total_imported = 0
+    total_cluster_updated = 0
     for wd in completed_work_dirs:
         network_path = os.path.join(wd, "network.json")
         if not os.path.exists(network_path):
@@ -549,8 +584,11 @@ def cmd_cluster_batch_derive(args):
         result = api.import_json(network_path, db_path=source_db, only_new=True)
         imported = result.get("nodes_imported", 0)
         total_imported += imported
+        new_in_cluster = _update_clusters_json(wd, network_path)
+        total_cluster_updated += new_in_cluster
         cluster_name = os.path.basename(wd)
-        print(f"  {cluster_name}: {imported} new beliefs", file=sys.stderr)
+        extra = f", +{new_in_cluster} in cluster" if new_in_cluster else ""
+        print(f"  {cluster_name}: {imported} new beliefs{extra}", file=sys.stderr)
 
     total_elapsed = time.monotonic() - t0
     print(file=sys.stderr)
@@ -559,7 +597,146 @@ def cmd_cluster_batch_derive(args):
     if failed:
         print(f"Failed: {failed}", file=sys.stderr)
     print(f"Total imported: {total_imported} new beliefs", file=sys.stderr)
+    if total_cluster_updated:
+        print(
+            f"Clusters updated: +{total_cluster_updated} belief IDs in clusters.json",
+            file=sys.stderr,
+        )
     print(f"Duration: {_fmt_duration(total_elapsed)}", file=sys.stderr)
+
+
+def cmd_cluster_merge(args):
+    """Merge a cluster workspace back to the parent network.
+
+    Reads cluster-meta.json from the workspace to find the source DB
+    and clusters.json. Exports, imports new beliefs, and updates cluster
+    membership.
+    """
+    from reasonsforge import api
+
+    work_dir = os.path.abspath(args.work_dir)
+    if not os.path.isdir(work_dir):
+        print(f"Error: {work_dir} is not a directory", file=sys.stderr)
+        sys.exit(1)
+
+    meta = _read_cluster_meta(work_dir)
+    if not meta:
+        print(
+            f"Error: No cluster-meta.json in {work_dir}. "
+            "Was this created with 'cluster derive --work-dir'?",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    cluster_id = meta["cluster_id"]
+    source_db = meta["source_db"]
+    terms = ", ".join(meta.get("top_terms", []))
+
+    if not os.path.exists(source_db):
+        print(f"Error: Source database not found: {source_db}", file=sys.stderr)
+        sys.exit(1)
+
+    work_db = os.path.join(work_dir, "reasons.db")
+    if not os.path.exists(work_db):
+        print(f"Error: No reasons.db in {work_dir}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"=== Cluster Merge: C{cluster_id} ===", file=sys.stderr)
+    print(f"Cluster: {terms}", file=sys.stderr)
+    print(f"Source: {source_db}", file=sys.stderr)
+    print(f"Workspace: {work_dir}", file=sys.stderr)
+    print(file=sys.stderr)
+
+    export_path = os.path.join(work_dir, "network.json")
+    export_data = api.export_network(db_path=work_db)
+    Path(export_path).write_text(json.dumps(export_data, indent=2))
+
+    result = api.import_json(export_path, db_path=source_db, only_new=True)
+    imported = result.get("nodes_imported", 0)
+    skipped = result.get("nodes_skipped", 0)
+    nogoods = result.get("nogoods_imported", 0)
+
+    new_in_cluster = _update_clusters_json(work_dir, export_path)
+
+    print(f"Imported: {imported} new beliefs", file=sys.stderr)
+    print(f"Skipped: {skipped} existing beliefs", file=sys.stderr)
+    if nogoods:
+        print(f"Nogoods: {nogoods}", file=sys.stderr)
+    if new_in_cluster:
+        print(
+            f"Cluster updated: +{new_in_cluster} belief IDs in clusters.json",
+            file=sys.stderr,
+        )
+
+
+def _write_cluster_meta(
+    work_dir, cluster_id, source_db, clusters_file, belief_ids, top_terms
+):
+    """Write cluster-meta.json to make the workspace self-describing."""
+    from datetime import datetime, timezone
+
+    meta = {
+        "cluster_id": cluster_id,
+        "source_db": os.path.abspath(source_db),
+        "clusters_file": os.path.abspath(clusters_file),
+        "original_belief_ids": sorted(belief_ids),
+        "top_terms": top_terms,
+        "extracted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    meta_path = os.path.join(work_dir, "cluster-meta.json")
+    Path(meta_path).write_text(json.dumps(meta, indent=2))
+    return meta_path
+
+
+def _read_cluster_meta(work_dir):
+    """Read cluster-meta.json from a workspace. Returns dict or None."""
+    meta_path = os.path.join(work_dir, "cluster-meta.json")
+    if not os.path.exists(meta_path):
+        return None
+    with open(meta_path) as f:
+        return json.load(f)
+
+
+def _update_clusters_json(work_dir, network_json_path):
+    """Add newly derived belief IDs to the cluster's entry in clusters.json.
+
+    Reads cluster-meta.json from the workspace to find which clusters.json
+    and cluster_id to update. Returns the number of new IDs added.
+    """
+    meta = _read_cluster_meta(work_dir)
+    if not meta:
+        return 0
+
+    clusters_file = meta["clusters_file"]
+    cluster_id = meta["cluster_id"]
+    original_ids = set(meta["original_belief_ids"])
+
+    if not os.path.exists(clusters_file) or not os.path.exists(network_json_path):
+        return 0
+
+    with open(network_json_path) as f:
+        network = json.load(f)
+    all_ids = set(network.get("nodes", {}).keys())
+    new_ids = sorted(all_ids - original_ids)
+
+    if not new_ids:
+        return 0
+
+    with open(clusters_file) as f:
+        data = json.load(f)
+
+    for c in data["clusters"]:
+        if c["id"] == cluster_id:
+            existing = set(c["belief_ids"])
+            to_add = [nid for nid in new_ids if nid not in existing]
+            if to_add:
+                c["belief_ids"].extend(to_add)
+                c["size"] = len(c["belief_ids"])
+                with open(clusters_file, "w") as f:
+                    json.dump(data, f, indent=2)
+            return len(to_add)
+
+    return 0
 
 
 def _extract_cluster(source_db, cluster, target_path):
