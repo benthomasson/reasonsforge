@@ -5808,29 +5808,55 @@ def cmd_merge_pr(args):
     if belief_id:
         expert_repo_slug = state.get("expert_repo")
         if expert_repo_slug:
-            print(f"Running post-merge bookkeeping for belief {belief_id}...", file=sys.stderr)
-            merge_fix_cmd = [
-                "reasonsforge", "code", "merge-fix", belief_id,
-                "--reason", f"Fixed in PR #{pr_number}",
-            ]
-            if dry_run:
-                merge_fix_cmd.append("--dry-run")
-            if no_push:
-                merge_fix_cmd.append("--no-push")
+            # Find the expert KB directory — look for a local clone
+            expert_dir = None
+            for candidate in [
+                os.path.expanduser(f"~/{expert_repo_slug.split('/')[-1]}"),
+                expert_repo_slug.split("/")[-1],
+            ]:
+                if os.path.isdir(candidate) and os.path.exists(
+                    os.path.join(candidate, "reasons.db")
+                ):
+                    expert_dir = os.path.abspath(candidate)
+                    break
 
-            result = subprocess.run(merge_fix_cmd)
-            if result.returncode == 0:
-                update_bookkeeping(
-                    state,
-                    retracted=True,
-                    network_exported=True,
-                    issue_closed=True,
-                )
-            else:
+            if not expert_dir:
                 print(
-                    f"Warning: merge-fix exited with {result.returncode}",
+                    f"Warning: could not find local clone of {expert_repo_slug} with reasons.db",
                     file=sys.stderr,
                 )
+                print(
+                    "  Clone it locally and re-run, or use 'code merge-fix' directly from the expert repo",
+                    file=sys.stderr,
+                )
+            else:
+                db_path = os.path.join(expert_dir, "reasons.db")
+                print(
+                    f"Running post-merge bookkeeping for belief {belief_id} in {expert_dir}...",
+                    file=sys.stderr,
+                )
+                merge_fix_cmd = [
+                    "reasonsforge", "code", "merge-fix", belief_id,
+                    "--reason", f"Fixed in PR #{pr_number}",
+                    "--output", db_path,
+                ]
+                if dry_run:
+                    merge_fix_cmd.append("--dry-run")
+                if no_push:
+                    merge_fix_cmd.append("--no-push")
+
+                result = subprocess.run(merge_fix_cmd, cwd=expert_dir)
+                if result.returncode == 0:
+                    update_bookkeeping(state, retracted=True, network_exported=True)
+                    # Check if an issue was actually closed
+                    issue_url = state.get("issue_url")
+                    if issue_url:
+                        update_bookkeeping(state, issue_closed=True)
+                else:
+                    print(
+                        f"Warning: merge-fix exited with {result.returncode}",
+                        file=sys.stderr,
+                    )
         else:
             print(
                 f"Belief {belief_id} set but no expert_repo — skipping KB bookkeeping",
