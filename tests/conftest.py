@@ -6,6 +6,12 @@ import uuid
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_inference_logs(tmp_path, monkeypatch):
+    """Prevent inference logging from writing into the repo's logs/ directory."""
+    monkeypatch.setenv("REASONSFORGE_LOGS_DIR", str(tmp_path / "logs"))
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "pg: requires PostgreSQL (set DATABASE_URL)")
 
