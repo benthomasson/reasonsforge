@@ -2,7 +2,7 @@
 
 from reasonsforge.forge.code.review.commands import (
     _DiffHunk,
-    _find_line_for_change,
+    _find_position_for_change,
     _parse_diff_hunks,
 )
 
@@ -147,38 +147,38 @@ class TestParseDiffHunks:
         assert hunks[0].first_changed_line == 101
 
 
-class TestFindLineForChange:
+class TestFindPositionForChange:
     def _make_hunks(self):
         return [
-            _DiffHunk("def login(user, password):", 11),
-            _DiffHunk("def logout(session):", 53),
-            _DiffHunk(None, 100),
+            _DiffHunk("def login(user, password):", 11, 2),
+            _DiffHunk("def logout(session):", 53, 8),
+            _DiffHunk(None, 100, 15),
         ]
 
     def test_exact_function_match(self):
         hunks = self._make_hunks()
-        assert _find_line_for_change(hunks, "login") == 11
-        assert _find_line_for_change(hunks, "logout") == 53
+        assert _find_position_for_change(hunks, "login") == 2
+        assert _find_position_for_change(hunks, "logout") == 8
 
     def test_fallback_to_first_hunk(self):
         hunks = self._make_hunks()
-        assert _find_line_for_change(hunks, "nonexistent") == 11
+        assert _find_position_for_change(hunks, "nonexistent") == 2
 
     def test_none_func_name_falls_back(self):
         hunks = self._make_hunks()
-        assert _find_line_for_change(hunks, None) == 11
+        assert _find_position_for_change(hunks, None) == 2
 
     def test_empty_hunks_returns_none(self):
-        assert _find_line_for_change([], "login") is None
-        assert _find_line_for_change([], None) is None
+        assert _find_position_for_change([], "login") is None
+        assert _find_position_for_change([], None) is None
 
     def test_hunk_without_context_skipped_for_match(self):
-        hunks = [_DiffHunk(None, 5), _DiffHunk("def target():", 20)]
-        assert _find_line_for_change(hunks, "target") == 20
+        hunks = [_DiffHunk(None, 5, 3), _DiffHunk("def target():", 20, 7)]
+        assert _find_position_for_change(hunks, "target") == 7
 
     def test_first_matching_hunk_wins(self):
         hunks = [
-            _DiffHunk("def foo(a):", 10),
-            _DiffHunk("def foo(b):", 50),
+            _DiffHunk("def foo(a):", 10, 4),
+            _DiffHunk("def foo(b):", 50, 12),
         ]
-        assert _find_line_for_change(hunks, "foo") == 10
+        assert _find_position_for_change(hunks, "foo") == 4
