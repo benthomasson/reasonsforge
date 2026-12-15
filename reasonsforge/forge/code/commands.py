@@ -5930,6 +5930,347 @@ Do NOT change files that are not related to the findings.
     print(f"\nFix complete for PR {diff_ref}", file=sys.stderr)
 
 
+def cmd_fix_issue(args):
+    """Create a fix branch from a GitHub issue, run worker-bee edit, and open a PR."""
+    import re
+    import tempfile
+
+    issue_ref = getattr(args, "issue", None)
+    model = getattr(args, "model", None) or "claude"
+    expert_repo = getattr(args, "expert_repo", None)
+    max_turns = getattr(args, "max_turns", 20)
+    dry_run = getattr(args, "dry_run", False)
+    auto_review = getattr(args, "review", False)
+
+    if not issue_ref:
+        print(
+            "Usage: reasonsforge code fix-issue <owner/repo#N or issue-number>",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+    from .pr_state import init_pr_state, save_pr_state
+
+    repo_slug, issue_number = _parse_ref(issue_ref)
+
+    # ── Step 1: Fetch issue metadata ──
+
+    if not repo_slug:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+        )
+        if origin.returncode == 0:
+            m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", origin.stdout.strip())
+            if m:
+                repo_slug = m.group(1)
+        if not repo_slug:
+            print(
+                "Error: could not determine repo slug — use owner/repo#N format",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    print(f"Fetching issue #{issue_number} from {repo_slug}...", file=sys.stderr)
+    issue_result = subprocess.run(
+        [
+            "gh",
+            "issue",
+            "view",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--json",
+            "title,body,labels",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if issue_result.returncode != 0:
+        print(
+            f"Error: could not fetch issue: {issue_result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    issue_data = json.loads(issue_result.stdout)
+    issue_title = issue_data.get("title", "")
+    issue_body = issue_data.get("body", "")
+
+    if not issue_body:
+        print("Error: issue has no body", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Issue: {issue_title[:80]}", file=sys.stderr)
+
+    # ── Step 2: Derive branch name from issue title ──
+
+    slug_match = re.match(r"\[([^\]]+)\]", issue_title)
+    if slug_match:
+        branch_slug = slug_match.group(1)
+    else:
+        branch_slug = re.sub(r"[^a-z0-9]+", "-", issue_title.lower()).strip("-")[:60]
+    branch_name = f"fix/{branch_slug}"
+
+    # ── Step 3: Clone repo and create branch ──
+
+    work_dir = tempfile.mkdtemp(prefix="fix-issue-")
+    repo_dir = os.path.join(work_dir, "repo")
+
+    print(f"Cloning {repo_slug}...", file=sys.stderr)
+    clone_result = subprocess.run(
+        ["gh", "repo", "clone", repo_slug, repo_dir],
+        capture_output=True,
+        text=True,
+    )
+    if clone_result.returncode != 0:
+        print(
+            f"Error: clone failed: {clone_result.stderr.strip()}", file=sys.stderr
+        )
+        sys.exit(1)
+
+    # Determine default branch
+    default_branch_result = subprocess.run(
+        [
+            "gh",
+            "repo",
+            "view",
+            repo_slug,
+            "--json",
+            "defaultBranchRef",
+            "--jq",
+            ".defaultBranchRef.name",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    base_branch = default_branch_result.stdout.strip() or "main"
+
+    subprocess.run(
+        ["git", "checkout", "-b", branch_name],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    print(f"Created branch {branch_name}", file=sys.stderr)
+
+    # ── Step 4: Set up expert DB if available ──
+
+    db_path = None
+    if expert_repo:
+        expert_dir = os.path.join(work_dir, "expert")
+        print(f"Cloning expert repo {expert_repo}...", file=sys.stderr)
+        expert_clone = subprocess.run(
+            ["gh", "repo", "clone", expert_repo, expert_dir],
+            capture_output=True,
+            text=True,
+        )
+        if expert_clone.returncode == 0:
+            if os.path.exists(os.path.join(expert_dir, "reasons.db")):
+                db_path = os.path.join(expert_dir, "reasons.db")
+            elif os.path.exists(os.path.join(expert_dir, "network.json")):
+                db_path = os.path.join(work_dir, "beliefs.db")
+                subprocess.run(
+                    [
+                        "reasonsforge",
+                        "--db",
+                        db_path,
+                        "import-json",
+                        os.path.join(expert_dir, "network.json"),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+            if db_path:
+                print(f"Expert beliefs available at {db_path}", file=sys.stderr)
+
+    # ── Step 5: Build task and run worker-bee edit ──
+
+    task = f"""\
+Fix issue #{issue_number} on {repo_slug}.
+
+## Issue
+
+{issue_title}
+
+{issue_body}
+
+## Instructions
+
+Address the issue described above:
+1. Read the relevant file(s) mentioned in the issue
+2. Understand the specific problem being described
+3. Make the minimal code change that fixes the issue
+4. If appropriate, add test coverage for the fix
+
+Do NOT refactor or improve code beyond what the issue requires.
+Do NOT change files that are not related to the issue.
+"""
+
+    print("Running worker-bee edit...", file=sys.stderr)
+    edit_cmd = [
+        "worker-bee",
+        "edit",
+        task,
+        "--model",
+        model,
+        "--max-turns",
+        str(max_turns),
+    ]
+    if db_path:
+        edit_cmd.extend(["--db", db_path])
+    if dry_run:
+        edit_cmd.append("--dry-run")
+
+    edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
+    if edit_result.returncode != 0:
+        print(
+            f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr
+        )
+
+    # ── Step 6: Check for changes, commit, push, create PR ──
+
+    status_result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    changed_files = status_result.stdout.strip()
+
+    if not changed_files:
+        print("No changes were made.", file=sys.stderr)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    print(f"Changes:\n{changed_files}", file=sys.stderr)
+
+    if dry_run:
+        print("[dry-run] Would commit, push, and create PR", file=sys.stderr)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    # Commit
+    subprocess.run(["git", "add", "-A"], cwd=repo_dir)
+    commit_msg = f"Fix #{issue_number}: {issue_title[:60]}"
+    subprocess.run(
+        ["git", "commit", "-m", commit_msg],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+
+    sha_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    commit_sha = sha_result.stdout.strip()[:12]
+
+    # Push
+    print(f"Pushing {commit_sha} to {branch_name}...", file=sys.stderr)
+    push_result = subprocess.run(
+        ["git", "push", "-u", "origin", branch_name],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    if push_result.returncode != 0:
+        print(
+            f"Error: push failed: {push_result.stderr.strip()}", file=sys.stderr
+        )
+        print(f"Changes are in {repo_dir} — push manually", file=sys.stderr)
+        sys.exit(1)
+
+    # Create PR
+    pr_title = f"Fix #{issue_number}: {issue_title[:60]}"
+    pr_body = f"Closes #{issue_number}\n\n{issue_body[:500]}"
+
+    print(f"Creating PR...", file=sys.stderr)
+    pr_create_result = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            repo_slug,
+            "--head",
+            branch_name,
+            "--base",
+            base_branch,
+            "--title",
+            pr_title,
+            "--body",
+            pr_body,
+        ],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    if pr_create_result.returncode != 0:
+        print(
+            f"Error creating PR: {pr_create_result.stderr.strip()}", file=sys.stderr
+        )
+        sys.exit(1)
+
+    pr_url = pr_create_result.stdout.strip()
+    print(f"Created PR: {pr_url}", file=sys.stderr)
+
+    # Extract PR number from URL
+    pr_number_match = re.search(r"/pull/(\d+)", pr_url)
+    if not pr_number_match:
+        print("Warning: could not extract PR number from URL", file=sys.stderr)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    pr_number = int(pr_number_match.group(1))
+
+    # ── Step 7: Initialize PR state ──
+
+    state = init_pr_state(
+        pr_number=pr_number,
+        repo=repo_slug,
+        branch=branch_name,
+        base=base_branch,
+        title=pr_title,
+        belief_id=branch_slug if slug_match else None,
+        issue_url=f"https://github.com/{repo_slug}/issues/{issue_number}",
+        expert_repo=expert_repo,
+    )
+    save_pr_state(state)
+    print(f"State file created for PR #{pr_number}", file=sys.stderr)
+
+    # Clean up
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+    # ── Step 8: Optionally run review ──
+
+    if auto_review:
+        print("\nRunning review...", file=sys.stderr)
+        review_cmd = [
+            "reasonsforge",
+            "code",
+            "review-pr",
+            f"{repo_slug}#{pr_number}",
+        ]
+        if expert_repo:
+            review_cmd.extend(["--expert-repo", expert_repo])
+        review_cmd.extend(["-m", model])
+        review_cmd.extend([
+            "--github-issue",
+            f"https://github.com/{repo_slug}/issues/{issue_number}",
+        ])
+        subprocess.run(review_cmd)
+
+    print(
+        f"\nFix complete: issue #{issue_number} → PR #{pr_number} ({pr_url})",
+        file=sys.stderr,
+    )
+
+
 def cmd_pr_status(args):
     """Show state of tracked PRs."""
     from .pr_state import format_pr_status, list_pr_states, load_pr_state
