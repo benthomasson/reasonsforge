@@ -950,6 +950,42 @@ def register_forge_type_commands(parent_subparsers):
         "--no-push", action="store_true", help="Skip pushing expert KB changes",
     )
 
+    # code triage-issue
+    cs = code_sub.add_parser(
+        "triage-issue",
+        help="Triage an issue: check belief, actionability, and whether already fixed",
+    )
+    cs.add_argument("issue", nargs="?", help="Issue number, URL, or owner/repo#N")
+    cs.add_argument(
+        "-m", "--model", default=None, help="Model for actionability classification (default: claude)"
+    )
+    cs.add_argument(
+        "--expert-dir", default=None, help="Path to local expert KB directory"
+    )
+    cs.add_argument(
+        "--expert-repo", default=None,
+        help="Expert repo (owner/name) — used to auto-detect local clone",
+    )
+    cs.add_argument(
+        "--repo-slug", default=None,
+        help="Target repo (owner/name) if not derivable from cwd",
+    )
+    cs.add_argument(
+        "--dry-run", action="store_true", help="Show what would happen without acting",
+    )
+    cs.add_argument(
+        "--comment", action="store_true",
+        help="Post the triage verdict as a comment on the issue",
+    )
+    cs.add_argument(
+        "--auto-close", action="store_true",
+        help="Automatically close issues with close or skip verdicts",
+    )
+    cs.add_argument(
+        "--repo-dir", default=None,
+        help="Path to local repo clone (auto-detected from ~/repo-name if omitted)",
+    )
+
     # code review-pr
     cs = code_sub.add_parser(
         "review-pr",
@@ -1932,6 +1968,7 @@ def _cmd_code(args):
         cmd_fix_pr as _code_fix_pr,
         cmd_fix_issue as _code_fix_issue,
         cmd_close_issue as _code_close_issue,
+        cmd_triage_issue as _code_triage_issue,
         cmd_pr_status as _code_pr_status,
         cmd_pr_init as _code_pr_init,
         cmd_merge_pr as _code_merge_pr,
@@ -1988,6 +2025,7 @@ def _cmd_code(args):
         "fix-pr": _code_fix_pr,
         "fix-issue": _code_fix_issue,
         "close-issue": _code_close_issue,
+        "triage-issue": _code_triage_issue,
         "pr-status": _code_pr_status,
         "pr-init": _code_pr_init,
         "merge-pr": _code_merge_pr,
