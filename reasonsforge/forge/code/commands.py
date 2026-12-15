@@ -7180,34 +7180,31 @@ def cmd_triage_issue(args):
             file=sys.stderr,
         )
 
-    # ── Step 3: Classify actionability ──
+    # ── Step 3: Agentic triage — classify and verify ──
 
-    actionable = _classify_actionability(issue_title, issue_body, belief_id, model=model)
-    if not actionable:
-        print(
-            "Issue appears philosophical/architectural, not code-actionable.",
-            file=sys.stderr,
+    db_path = os.path.join(expert_dir, "reasons.db") if expert_dir else None
+    verdict, reason = asyncio.run(
+        _agentic_triage(
+            issue_title=issue_title,
+            issue_body=issue_body,
+            belief_id=belief_id,
+            belief_truth=belief_truth,
+            repo_slug=repo_slug,
+            db_path=db_path,
+            model=model,
         )
-        _triage_verdict("skip", issue_number, "not code-actionable")
-        sys.exit(TRIAGE_SKIP)
+    )
 
-    # ── Step 4: Quick verification — check if already fixed ──
+    print(f"Verdict: {verdict} — {reason}", file=sys.stderr)
+    _triage_verdict(verdict, issue_number, reason)
 
-    if belief_id and issue_body:
-        already_fixed = _quick_verify_fix(issue_body, repo_slug, belief_id=belief_id)
-        if already_fixed:
-            print(
-                f"Quick check suggests the issue may already be fixed: {already_fixed}",
-                file=sys.stderr,
-            )
-            _triage_verdict("review", issue_number, f"possibly already fixed: {already_fixed}")
-            sys.exit(TRIAGE_REVIEW)
-
-    # ── Step 5: Verdict ──
-
-    print("Issue is triaged as actionable — recommend fix.", file=sys.stderr)
-    _triage_verdict("fix", issue_number, "belief is IN and issue is code-actionable")
-    sys.exit(TRIAGE_FIX)
+    exit_codes = {
+        "fix": TRIAGE_FIX,
+        "close": TRIAGE_CLOSE,
+        "skip": TRIAGE_SKIP,
+        "review": TRIAGE_REVIEW,
+    }
+    sys.exit(exit_codes.get(verdict, TRIAGE_REVIEW))
 
 
 def _triage_verdict(verdict: str, issue_number: int, reason: str) -> None:
@@ -7248,111 +7245,310 @@ def _resolve_expert_dir(
     return None
 
 
-TRIAGE_CLASSIFY_PROMPT = """\
-You are triaging a GitHub issue to decide whether it describes a concrete, \
-code-fixable problem or an abstract/philosophical observation that cannot be \
-addressed by a pull request.
+TRIAGE_TOOLS = [
+    {
+        "name": "read_file",
+        "description": "Read a file from the repository. Returns the file contents. Use this to check whether code mentioned in the issue actually exists or has been changed.",
+        "parameters": {
+            "path": "string (file path relative to repo root, e.g. 'pyproject.toml')",
+        },
+    },
+    {
+        "name": "grep_repo",
+        "description": "Search for a pattern in the repository. Returns matching lines with file paths. Use to check whether functions, classes, imports, or config entries exist.",
+        "parameters": {
+            "pattern": "string (grep pattern)",
+            "file_glob": "string (optional file glob, e.g. '*.py')",
+        },
+    },
+    {
+        "name": "list_files",
+        "description": "List files in a directory of the repository. Returns file/directory names.",
+        "parameters": {
+            "path": "string (directory path relative to repo root, default '.')",
+        },
+    },
+    {
+        "name": "show_belief",
+        "description": "Get full details for a belief in the expert knowledge base, including its text, truth value, justifications, and dependents.",
+        "parameters": {
+            "belief_id": "string (the belief slug)",
+        },
+    },
+    {
+        "name": "explain_belief",
+        "description": "Explain why a belief is IN or OUT by tracing its justification chain.",
+        "parameters": {
+            "belief_id": "string (the belief slug)",
+        },
+    },
+    {
+        "name": "search_beliefs",
+        "description": "Search beliefs by keyword query. Returns matching beliefs with their truth values.",
+        "parameters": {
+            "query": "string (search terms)",
+        },
+    },
+    {
+        "name": "verdict",
+        "description": "Declare your final triage verdict. This ends the triage.",
+        "parameters": {
+            "verdict": "string (one of: fix, close, skip, review)",
+            "reason": "string (one sentence explaining why)",
+        },
+    },
+]
 
-## Issue title
-{title}
+TRIAGE_MAX_ITERATIONS = 8
 
-## Issue body
-{body}
-
-## Belief ID
-{belief_id}
-
-## Instructions
-Classify this issue as one of:
-- **actionable** — The issue describes a specific code bug, missing feature, \
-incorrect behavior, missing dependency, bad configuration, or other problem \
-that can be resolved by changing source code or project files.
-- **not-actionable** — The issue is a philosophical, architectural, economic, \
-governance, or meta-level observation. It may be insightful but cannot be \
-resolved by a pull request.
-
-Respond with ONLY a JSON object (no markdown fences):
-{{"classification": "actionable" or "not-actionable", "reason": "one sentence explanation"}}
-"""
+TRIAGE_TOOL_CALL_PATTERN = re.compile(r"```tool_call\n(.*?)\n```", re.DOTALL)
 
 
-def _classify_actionability(
-    title: str, body: str, belief_id: str | None, *, model: str = "claude"
-) -> bool:
-    """Use an LLM to classify whether this issue is code-actionable.
+def _build_triage_prompt(
+    issue_title: str,
+    issue_body: str,
+    belief_id: str | None,
+    belief_truth: str | None,
+    tool_descriptions: str,
+    conversation_history: str = "",
+) -> str:
+    belief_section = ""
+    if belief_id:
+        belief_section = f"**Belief ID:** `{belief_id}`\n"
+        if belief_truth:
+            belief_section += f"**Belief truth value:** {belief_truth}\n"
 
-    Returns True if actionable, False if philosophical/architectural.
-    """
-    from .review.reviewer import run_model
+    return f"""You are triaging a GitHub issue to decide whether it should be fixed by a pull request, closed, skipped, or flagged for human review.
 
-    prompt = TRIAGE_CLASSIFY_PROMPT.format(
-        title=title,
-        body=body[:2000],
-        belief_id=belief_id or "(none)",
+## Available Tools
+
+You can call tools by outputting a ```tool_call``` block:
+
+```tool_call
+{{"name": "tool_name", "params": {{"key": "value"}}}}
+```
+
+You may output multiple tool_call blocks in one response.
+
+Available tools:
+{tool_descriptions}
+
+## Issue
+
+**Title:** {issue_title}
+
+**Body:**
+{issue_body[:4000]}
+
+{belief_section}
+
+## Your Task
+
+Investigate this issue and return a verdict:
+- **fix** — The issue describes a real, code-fixable problem that still exists. Proceed to fix-issue.
+- **close** — The problem described no longer exists (already fixed in the code) or the belief has been retracted.
+- **skip** — The issue is philosophical, architectural, or meta-level. It cannot be resolved by a pull request.
+- **review** — You're unsure. Flag for human review.
+
+## Strategy
+
+1. Read the issue carefully. Understand what it claims.
+2. Use `grep_repo` and `read_file` to check whether the problem described actually exists in the current code.
+3. If there's a belief ID, use `show_belief` or `explain_belief` to understand the belief's status and justification.
+4. When you have enough evidence, call `verdict` with your decision and reason.
+
+Do NOT guess — verify claims against the actual code before deciding.
+
+{conversation_history}
+
+Begin by analyzing the issue, then investigate."""
+
+
+def _execute_triage_tool(
+    name: str,
+    params: dict,
+    repo_slug: str,
+    db_path: str | None,
+) -> str | None:
+    """Execute a triage tool call. Returns result text, or None for verdict."""
+    try:
+        if name == "read_file":
+            path = params.get("path", "")
+            result = subprocess.run(
+                ["gh", "api",
+                 f"/repos/{repo_slug}/contents/{path}",
+                 "--jq", ".content"],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                return f"Error: file not found or could not read: {path}"
+            import base64
+            try:
+                content = base64.b64decode(result.stdout.strip()).decode("utf-8", errors="replace")
+                if len(content) > 10000:
+                    content = content[:10000] + f"\n... (truncated, {len(content)} chars total)"
+                return content
+            except Exception as e:
+                return f"Error decoding file: {e}"
+
+        elif name == "grep_repo":
+            pattern = params.get("pattern", "")
+            file_glob = params.get("file_glob", "")
+            query = f"{pattern}+repo:{repo_slug}"
+            if file_glob:
+                query += f"+path:{file_glob}"
+            result = subprocess.run(
+                ["gh", "api",
+                 f"/search/code?q={query}&per_page=10",
+                 "--jq", r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"'],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                return f"No results or search error for: {pattern}"
+            output = result.stdout.strip()
+            return output if output else f"No matches for: {pattern}"
+
+        elif name == "list_files":
+            path = params.get("path", ".")
+            if path == ".":
+                path = ""
+            result = subprocess.run(
+                ["gh", "api",
+                 f"/repos/{repo_slug}/contents/{path}",
+                 "--jq", r'.[] | "\(.type)\t\(.name)"'],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                return f"Error: could not list directory: {path}"
+            return result.stdout.strip()
+
+        elif name == "show_belief":
+            if not db_path:
+                return "Error: no expert KB available"
+            belief_id = params.get("belief_id", "")
+            from reasonsforge.api import show_node
+            try:
+                node = show_node(belief_id, db_path=db_path)
+                return json.dumps(node, indent=2, default=str)
+            except KeyError:
+                return f"Belief '{belief_id}' not found"
+
+        elif name == "explain_belief":
+            if not db_path:
+                return "Error: no expert KB available"
+            belief_id = params.get("belief_id", "")
+            from reasonsforge.api import explain_node
+            try:
+                node = explain_node(belief_id, db_path=db_path)
+                return json.dumps(node, indent=2, default=str)
+            except KeyError:
+                return f"Belief '{belief_id}' not found"
+
+        elif name == "search_beliefs":
+            if not db_path:
+                return "Error: no expert KB available"
+            query = params.get("query", "")
+            from reasonsforge.api import search
+            result = search(query=query, db_path=db_path, format="compact")
+            return result
+
+        elif name == "verdict":
+            return None
+
+        return f"Unknown tool: {name}"
+    except Exception as e:
+        return f"Error: {e}"
+
+
+async def _agentic_triage(
+    *,
+    issue_title: str,
+    issue_body: str,
+    belief_id: str | None,
+    belief_truth: str | None,
+    repo_slug: str,
+    db_path: str | None,
+    model: str = "claude",
+) -> tuple[str, str]:
+    """Run an agentic triage loop. Returns (verdict, reason)."""
+    from reasonsforge.llm import invoke_model
+
+    async def invoke(prompt, model, timeout=300):
+        return await asyncio.get_event_loop().run_in_executor(
+            None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
+
+    tool_desc = "\n".join(
+        f"- **{t['name']}**: {t['description']}\n"
+        f"  Parameters: {json.dumps(t['parameters'])}"
+        for t in TRIAGE_TOOLS
     )
 
-    print("Classifying actionability...", file=sys.stderr)
-    try:
-        response = asyncio.run(run_model(model, prompt))
-        match = re.search(r"\{.*\}", response, re.DOTALL)
-        if match:
-            result = json.loads(match.group())
-            classification = result.get("classification", "actionable")
-            reason = result.get("reason", "")
-            print(f"  Classification: {classification} — {reason}", file=sys.stderr)
-            return classification == "actionable"
-    except Exception as e:
-        print(f"  Warning: LLM classification failed ({e}), defaulting to actionable", file=sys.stderr)
+    conversation = ""
 
-    return True
-
-
-def _quick_verify_fix(issue_body: str, repo_slug: str, belief_id: str | None = None) -> str | None:
-    """Quick grep-based check for signs the issue is already fixed.
-
-    Only triggers when the belief explicitly claims something is missing/absent
-    and we find it present. Returns a short description if evidence found.
-    """
-    import re
-
-    if not belief_id:
-        return None
-
-    # Only run quick-verify for negation beliefs (claims something is missing)
-    negation_markers = [
-        "does-not-contain", "lacks-", "missing-", "no-", "absent-",
-        "without-", "undeclares-", "not-found", "not-present",
-    ]
-    is_negation = any(m in belief_id for m in negation_markers)
-    if not is_negation:
-        return None
-
-    # Extract the subject — backtick-wrapped identifiers in the body
-    patterns_to_check = []
-    backtick_matches = re.findall(r"`([^`]+)`", issue_body)
-    for match in backtick_matches:
-        if re.match(r"^[a-zA-Z_][a-zA-Z0-9_./-]*$", match) and len(match) > 3:
-            patterns_to_check.append(match)
-
-    if not patterns_to_check:
-        return None
-
-    for pattern in patterns_to_check[:3]:
-        search_result = subprocess.run(
-            [
-                "gh", "api",
-                f"/search/code?q={pattern}+repo:{repo_slug}",
-                "--jq", ".total_count",
-            ],
-            capture_output=True,
-            text=True,
+    for iteration in range(1, TRIAGE_MAX_ITERATIONS + 1):
+        prompt = _build_triage_prompt(
+            issue_title, issue_body, belief_id, belief_truth,
+            tool_desc, conversation,
         )
-        if search_result.returncode == 0:
+
+        print(f"  Triage iteration {iteration}/{TRIAGE_MAX_ITERATIONS}...", file=sys.stderr)
+        response = ""
+        for _attempt in range(3):
+            response = await invoke(prompt, model, timeout=300)
+            if response.strip():
+                break
+            print("    (empty response, retrying...)", file=sys.stderr)
+
+        tool_calls = []
+        for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
             try:
-                count = int(search_result.stdout.strip())
-                if count > 0:
-                    return f"`{pattern}` found in repo ({count} matches)"
-            except ValueError:
+                call = json.loads(match.group(1))
+                if "name" in call:
+                    tool_calls.append(call)
+            except json.JSONDecodeError:
                 continue
 
-    return None
+        if not tool_calls:
+            # Try to extract a verdict from the response text
+            verdict_match = re.search(
+                r'"verdict"\s*:\s*"(fix|close|skip|review)"', response
+            )
+            if verdict_match:
+                v = verdict_match.group(1)
+                reason_match = re.search(r'"reason"\s*:\s*"([^"]+)"', response)
+                r = reason_match.group(1) if reason_match else "agent concluded"
+                return v, r
+            return "review", "agent did not reach a verdict"
+
+        # Check for verdict call
+        for call in tool_calls:
+            if call.get("name") == "verdict":
+                p = call.get("params", {})
+                return p.get("verdict", "review"), p.get("reason", "agent verdict")
+
+        # Execute non-verdict tools
+        tool_results = []
+        for call in tool_calls:
+            name = call.get("name", "")
+            params = call.get("params", {})
+            print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
+            result = _execute_triage_tool(name, params, repo_slug, db_path)
+            if result is not None:
+                if len(result) > 8000:
+                    result = result[:8000] + f"\n... (truncated)"
+                tool_results.append({"name": name, "params": params, "result": result})
+
+        conversation += f"\n\n## Iteration {iteration}\n\n"
+        conversation += f"### Your response:\n{response}\n\n"
+        conversation += "### Tool results:\n"
+        for tr in tool_results:
+            conversation += (
+                f"\n**{tr['name']}({json.dumps(tr['params'])}):**\n"
+                f"```\n{tr['result']}\n```\n"
+            )
+        conversation += (
+            "\nContinue investigating, or call `verdict` when you have enough evidence."
+        )
+
+    return "review", f"reached max iterations ({TRIAGE_MAX_ITERATIONS})"
