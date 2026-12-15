@@ -7635,26 +7635,45 @@ def _execute_triage_tool(
 
             pattern = params.get("pattern", "")
             file_glob = params.get("file_glob", "")
-            query = f"{pattern} repo:{repo_slug}"
-            if file_glob:
-                query += f" path:{file_glob}"
-            result = subprocess.run(
-                [
-                    "gh",
-                    "api",
-                    f"/search/code?q={quote(query)}&per_page=10",
-                    "-H",
-                    "Accept: application/vnd.github.text-match+json",
-                    "--jq",
-                    r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode != 0:
-                return f"No results or search error for: {pattern}"
-            output = result.stdout.strip()
-            return output if output else f"No matches for: {pattern}"
+            # GitHub Code Search doesn't support regex OR (|).
+            # Split on | and search each term separately.
+            terms = [t.strip() for t in pattern.split("|") if t.strip()]
+            if not terms:
+                return f"No matches for: {pattern}"
+            all_output = []
+            import time as _time
+            for idx, term in enumerate(terms[:5]):
+                if idx > 0:
+                    _time.sleep(2)
+                query = f"{term} repo:{repo_slug}"
+                if file_glob:
+                    ext = file_glob.lstrip("*.")
+                    if ext and not "/" in file_glob:
+                        query += f" extension:{ext}"
+                    else:
+                        query += f" path:{file_glob}"
+                result = subprocess.run(
+                    [
+                        "gh",
+                        "api",
+                        f"/search/code?q={quote(query)}&per_page=5",
+                        "-H",
+                        "Accept: application/vnd.github.text-match+json",
+                        "--jq",
+                        r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"',
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode != 0 and "rate limit" in result.stderr.lower():
+                    import time as _time
+                    _time.sleep(10)
+                    continue
+                if result.returncode == 0 and result.stdout.strip():
+                    all_output.append(f"# matches for '{term}':\n{result.stdout.strip()}")
+            if not all_output:
+                return f"No matches for: {pattern}"
+            return "\n\n".join(all_output)
 
         elif name == "list_files":
             path = params.get("path", ".")
