@@ -5366,6 +5366,517 @@ def cmd_beliefs(args):
         print(content)
 
 
+def cmd_review_pr(args):
+    """End-to-end PR review: clone, CI status, beliefs, review, comment.
+
+    Replicates the pr-review container pipeline as a local CLI command.
+    """
+    import tempfile
+
+    pr_ref = getattr(args, "pr", None)
+    expert_repo = getattr(args, "expert_repo", None)
+    model = getattr(args, "model", "claude")
+    no_comment = getattr(args, "no_comment", False)
+    no_beliefs = getattr(args, "no_beliefs", False)
+    output_dir = getattr(args, "output_dir", None)
+    max_iterations = getattr(args, "max_iterations", 2)
+    github_issue = getattr(args, "github_issue", None)
+
+    if not pr_ref:
+        print("Usage: reasonsforge code review-pr <pr-number-or-url>", file=sys.stderr)
+        print(
+            "       reasonsforge code review-pr benthomasson/repo#123",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import (
+        _parse_ref,
+        get_pr_diff,
+        post_pr_comment,
+    )
+
+    repo_slug, pr_number = _parse_ref(pr_ref)
+    if not repo_slug:
+        print(
+            "Error: review-pr requires a fully qualified PR ref (owner/repo#N or URL)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    diff_ref = f"{repo_slug}#{pr_number}"
+    print(f"Reviewing PR {diff_ref}", file=sys.stderr)
+
+    # ── Step 1: Clone the target repo ──
+
+    work_dir = tempfile.mkdtemp(prefix="review-pr-")
+    repo_dir = os.path.join(work_dir, "repo")
+
+    print(f"Cloning {repo_slug}...", file=sys.stderr)
+    result = subprocess.run(
+        ["gh", "repo", "clone", repo_slug, repo_dir, "--", "--no-checkout"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(f"Error: clone failed: {result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+
+    # Fetch PR metadata and branches
+    pr_meta = subprocess.run(
+        [
+            "gh", "pr", "view", str(pr_number),
+            "--repo", repo_slug,
+            "--json", "headRefName,baseRefName,title,author",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if pr_meta.returncode != 0:
+        print(f"Error: could not fetch PR info: {pr_meta.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+    pr_data = json.loads(pr_meta.stdout)
+    pr_base = pr_data["baseRefName"]
+    pr_head = pr_data["headRefName"]
+    pr_title = pr_data.get("title", "")
+    pr_author = pr_data.get("author", {}).get("login", "")
+
+    subprocess.run(
+        ["git", "fetch", "origin", pr_base],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "checkout", "-B", pr_base, f"origin/{pr_base}"],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "fetch", "origin", f"pull/{pr_number}/head:pr-{pr_number}", "--force"],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    if pr_head != f"pr-{pr_number}":
+        subprocess.run(
+            ["git", "branch", "-f", pr_head, f"pr-{pr_number}"],
+            cwd=repo_dir, capture_output=True, text=True,
+        )
+    pr_branch = f"pr-{pr_number}"
+
+    print(
+        f"PR #{pr_number}: base={pr_base}, head={pr_head}, branch={pr_branch}",
+        file=sys.stderr,
+    )
+
+    # Get the diff
+    diff_content = get_diff(pr_branch, pr_base, cwd=repo_dir)
+    if not diff_content.strip():
+        print("No changes to review.", file=sys.stderr)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    # ── Step 2: Fetch CI status ──
+
+    print("Fetching CI status...", file=sys.stderr)
+    ci_lines = ["| Job | Status | Duration |", "|-----|--------|----------|"]
+    ci_result = subprocess.run(
+        ["gh", "pr", "checks", str(pr_number), "--repo", repo_slug],
+        capture_output=True, text=True,
+    )
+    if ci_result.returncode in (0, 1):
+        for line in ci_result.stdout.strip().splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                ci_lines.append(f"| {parts[0]} | {parts[1]} | {parts[2]} |")
+    ci_status = "\n".join(ci_lines)
+    ci_status_path = os.path.join(work_dir, "ci-status.md")
+    Path(ci_status_path).write_text(ci_status)
+    check_count = max(0, len(ci_lines) - 2)
+    print(f"{check_count} CI check(s) found", file=sys.stderr)
+
+    # ── Initialize PR state ──
+
+    from .pr_state import (
+        init_pr_state,
+        load_pr_state,
+        save_pr_state,
+        add_review as _add_review,
+        update_ci,
+    )
+
+    pr_state = load_pr_state(pr_number) or init_pr_state(
+        pr_number=pr_number,
+        repo=repo_slug,
+        branch=pr_head,
+        base=pr_base,
+        title=pr_title,
+        author=pr_author,
+        expert_repo=expert_repo,
+    )
+
+    ci_all_pass = ci_result.returncode == 0
+    update_ci(pr_state, "pass" if ci_all_pass else "fail")
+    save_pr_state(pr_state)
+    print(f"State saved to .forge/code/prs/pr-{pr_number}.json", file=sys.stderr)
+
+    # ── Step 3: Import beliefs from expert repo ──
+
+    db_path = None
+    if expert_repo and not no_beliefs:
+        expert_dir = os.path.join(work_dir, "expert")
+        print(f"Cloning expert repo {expert_repo}...", file=sys.stderr)
+        clone_result = subprocess.run(
+            ["gh", "repo", "clone", expert_repo, expert_dir],
+            capture_output=True, text=True,
+        )
+        if clone_result.returncode == 0:
+            db_path = os.path.join(work_dir, "beliefs.db")
+            if os.path.exists(os.path.join(expert_dir, "reasons.db")):
+                shutil.copy2(os.path.join(expert_dir, "reasons.db"), db_path)
+                print(f"Loaded beliefs DB from {expert_repo}", file=sys.stderr)
+            elif os.path.exists(os.path.join(expert_dir, "network.json")):
+                print("Importing beliefs from network.json...", file=sys.stderr)
+                import_result = subprocess.run(
+                    [
+                        "reasonsforge", "--db", db_path,
+                        "import-json", os.path.join(expert_dir, "network.json"),
+                    ],
+                    capture_output=True, text=True,
+                )
+                if import_result.returncode == 0:
+                    count_result = subprocess.run(
+                        ["reasonsforge", "--db", db_path, "stats"],
+                        capture_output=True, text=True,
+                    )
+                    print(
+                        f"Imported beliefs from {expert_repo}/network.json",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"Warning: import-json failed: {import_result.stderr.strip()}",
+                        file=sys.stderr,
+                    )
+                    db_path = None
+            else:
+                print(
+                    f"Warning: no reasons.db or network.json in {expert_repo}",
+                    file=sys.stderr,
+                )
+        else:
+            print(
+                f"Warning: could not clone expert repo: {clone_result.stderr.strip()}",
+                file=sys.stderr,
+            )
+
+    # ── Step 4: Agentic beliefs search ──
+
+    if db_path and not no_beliefs:
+        print("Running agentic beliefs search...", file=sys.stderr)
+        from .review.agentic_beliefs import agentic_beliefs_search
+
+        try:
+            beliefs = asyncio.run(
+                agentic_beliefs_search(
+                    diff_content=diff_content,
+                    db_path=db_path,
+                    model=(model[0] if isinstance(model, list) else model) or "claude",
+                )
+            )
+            if beliefs:
+                print(
+                    f"Found {len(beliefs)} relevant beliefs",
+                    file=sys.stderr,
+                )
+            else:
+                print("No relevant beliefs found", file=sys.stderr)
+        except Exception as e:
+            print(f"Warning: beliefs search failed: {e}", file=sys.stderr)
+
+    # ── Step 5: Run code review ──
+
+    print("Running code review...", file=sys.stderr)
+    review_args = [
+        "reasonsforge", "code", "review",
+        "--pr", pr_ref,
+        "--repo", repo_dir,
+        "-b", pr_branch,
+        "--base", pr_base,
+        "--max-iterations", str(max_iterations),
+        "--ci-status-file", ci_status_path,
+    ]
+    if not no_comment:
+        review_args.append("--comment")
+    if db_path:
+        review_args.extend(["--reasons-db", db_path])
+    if github_issue:
+        review_args.extend(["--github-issue", github_issue])
+    models = model if isinstance(model, list) else [model or "claude"]
+    for m in models:
+        review_args.extend(["-m", m])
+    if output_dir:
+        review_args.extend(["--output-dir", output_dir])
+
+    review_proc = subprocess.run(review_args)
+
+    # Map exit codes: 0=PASS, 1=CONCERN, 2=BLOCK
+    verdict_map = {0: "PASS", 1: "CONCERN", 2: "BLOCK"}
+    verdict = verdict_map.get(review_proc.returncode, f"ERROR({review_proc.returncode})")
+
+    # Record review in state
+    _add_review(pr_state, verdict=verdict, model=models[0])
+    save_pr_state(pr_state)
+    print(f"\nReview complete: {verdict}", file=sys.stderr)
+
+    # Clean up
+    shutil.rmtree(work_dir, ignore_errors=True)
+    sys.exit(review_proc.returncode)
+
+
+def cmd_pr_status(args):
+    """Show state of tracked PRs."""
+    from .pr_state import format_pr_status, list_pr_states, load_pr_state
+
+    pr_ref = getattr(args, "pr", None)
+    fmt = getattr(args, "format", "text")
+
+    if pr_ref:
+        from .review.commands import _parse_ref
+
+        _, pr_number = _parse_ref(pr_ref)
+        state = load_pr_state(pr_number)
+        if not state:
+            print(f"No state file for PR #{pr_number}", file=sys.stderr)
+            sys.exit(1)
+        if fmt == "json":
+            print(json.dumps(state, indent=2))
+        else:
+            print(format_pr_status(state))
+    else:
+        states = list_pr_states()
+        if not states:
+            print("No tracked PRs", file=sys.stderr)
+            sys.exit(0)
+        if fmt == "json":
+            print(json.dumps(states, indent=2))
+        else:
+            for i, state in enumerate(states):
+                if i > 0:
+                    print()
+                print(format_pr_status(state))
+
+
+def cmd_pr_init(args):
+    """Create a PR state file from a GitHub PR."""
+    pr_ref = getattr(args, "pr", None)
+    belief_id = getattr(args, "belief_id", None)
+    expert_repo = getattr(args, "expert_repo", None)
+    issue_url = getattr(args, "issue_url", None)
+
+    if not pr_ref:
+        print("Usage: reasonsforge code pr-init <pr-number-or-url>", file=sys.stderr)
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+    from .pr_state import init_pr_state, load_pr_state, save_pr_state
+
+    repo_slug, pr_number = _parse_ref(pr_ref)
+
+    existing = load_pr_state(pr_number)
+    if existing:
+        print(f"State file already exists for PR #{pr_number}", file=sys.stderr)
+        sys.exit(1)
+
+    # Fetch PR metadata from GitHub
+    meta_fields = "headRefName,baseRefName,title,author"
+    cmd = ["gh", "pr", "view", str(pr_number), "--json", meta_fields]
+    if repo_slug:
+        cmd.extend(["--repo", repo_slug])
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"Error: {result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+
+    data = json.loads(result.stdout)
+
+    if not repo_slug:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True, text=True,
+        )
+        if origin.returncode == 0:
+            import re
+            m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", origin.stdout.strip())
+            if m:
+                repo_slug = m.group(1)
+        if not repo_slug:
+            print("Error: could not determine repo slug", file=sys.stderr)
+            sys.exit(1)
+
+    # Auto-detect belief_id from branch name if not provided
+    if not belief_id:
+        branch = data["headRefName"]
+        for prefix in ("fix/", "fix-", "belief/", "belief-"):
+            if branch.startswith(prefix):
+                belief_id = branch[len(prefix):]
+                print(f"Auto-detected belief_id: {belief_id}", file=sys.stderr)
+                break
+
+    state = init_pr_state(
+        pr_number=pr_number,
+        repo=repo_slug,
+        branch=data["headRefName"],
+        base=data["baseRefName"],
+        title=data.get("title", ""),
+        author=data.get("author", {}).get("login", ""),
+        belief_id=belief_id,
+        issue_url=issue_url,
+        expert_repo=expert_repo,
+    )
+
+    path = save_pr_state(state)
+    print(f"Created {path}", file=sys.stderr)
+
+
+def cmd_merge_pr(args):
+    """Merge a reviewed PR and handle expert KB bookkeeping."""
+    pr_ref = getattr(args, "pr", None)
+    dry_run = getattr(args, "dry_run", False)
+    no_push = getattr(args, "no_push", False)
+    force = getattr(args, "force", False)
+    close_reason = getattr(args, "close_reason", "completed")
+    merge_method = getattr(args, "method", "squash")
+    expert_dir_arg = getattr(args, "expert_dir", None)
+
+    if not pr_ref:
+        print("Usage: reasonsforge code merge-pr <pr-number>", file=sys.stderr)
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+    from .pr_state import (
+        load_pr_state,
+        save_pr_state,
+        mark_merged,
+        update_bookkeeping,
+    )
+
+    repo_slug, pr_number = _parse_ref(pr_ref)
+    state = load_pr_state(pr_number)
+    if not state:
+        print(f"No state file for PR #{pr_number}. Run 'code pr-init' first.", file=sys.stderr)
+        sys.exit(1)
+
+    repo_slug = repo_slug or state["repo"]
+
+    # Verify review verdict
+    if state["reviews"]:
+        last_verdict = state["reviews"][-1]["verdict"]
+        if last_verdict != "PASS" and not force:
+            print(
+                f"Error: last review verdict is {last_verdict}, not PASS. Use --force to override.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+    elif not force:
+        print("Error: no reviews recorded. Use --force to merge without review.", file=sys.stderr)
+        sys.exit(1)
+
+    # Step 1: Merge the PR
+    merge_flag = f"--{merge_method}"
+    merge_cmd = ["gh", "pr", "merge", str(pr_number), merge_flag, "--repo", repo_slug]
+    if dry_run:
+        print(f"[dry-run] Would merge PR #{pr_number} via {merge_method}", file=sys.stderr)
+    else:
+        print(f"Merging PR #{pr_number} via {merge_method}...", file=sys.stderr)
+        result = subprocess.run(merge_cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"Error: merge failed: {result.stderr.strip()}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Merged PR #{pr_number}", file=sys.stderr)
+
+    # Get merge commit
+    merge_commit = ""
+    if not dry_run:
+        sha_result = subprocess.run(
+            ["gh", "pr", "view", str(pr_number), "--repo", repo_slug, "--json", "mergeCommit", "--jq", ".mergeCommit.oid"],
+            capture_output=True, text=True,
+        )
+        if sha_result.returncode == 0:
+            merge_commit = sha_result.stdout.strip()
+
+    mark_merged(state, commit=merge_commit, method=merge_method)
+    save_pr_state(state)
+
+    # Step 2: Expert KB bookkeeping (if belief_id is set)
+    belief_id = state.get("belief_id")
+    if belief_id:
+        expert_repo_slug = state.get("expert_repo")
+        if expert_repo_slug:
+            # Find the expert KB directory — explicit flag or heuristic
+            expert_dir = None
+            if expert_dir_arg:
+                if os.path.isdir(expert_dir_arg):
+                    expert_dir = os.path.abspath(expert_dir_arg)
+                else:
+                    print(f"Error: --expert-dir {expert_dir_arg} not found", file=sys.stderr)
+                    sys.exit(1)
+            else:
+                for candidate in [
+                    os.path.expanduser(f"~/{expert_repo_slug.split('/')[-1]}"),
+                    expert_repo_slug.split("/")[-1],
+                ]:
+                    if os.path.isdir(candidate) and os.path.exists(
+                        os.path.join(candidate, "reasons.db")
+                    ):
+                        expert_dir = os.path.abspath(candidate)
+                        break
+
+            if not expert_dir:
+                print(
+                    f"Warning: could not find local clone of {expert_repo_slug} with reasons.db",
+                    file=sys.stderr,
+                )
+                print(
+                    "  Clone it locally and re-run, or use 'code merge-fix' directly from the expert repo",
+                    file=sys.stderr,
+                )
+            else:
+                db_path = os.path.join(expert_dir, "reasons.db")
+                print(
+                    f"Running post-merge bookkeeping for belief {belief_id} in {expert_dir}...",
+                    file=sys.stderr,
+                )
+                merge_fix_cmd = [
+                    "reasonsforge", "code", "merge-fix", belief_id,
+                    "--reason", f"Fixed in PR #{pr_number}",
+                    "--output", db_path,
+                ]
+                if dry_run:
+                    merge_fix_cmd.append("--dry-run")
+                if no_push:
+                    merge_fix_cmd.append("--no-push")
+
+                result = subprocess.run(merge_fix_cmd, cwd=expert_dir)
+                if result.returncode == 0:
+                    update_bookkeeping(state, retracted=True, network_exported=True)
+                    # Check if an issue was actually closed
+                    issue_url = state.get("issue_url")
+                    if issue_url:
+                        update_bookkeeping(state, issue_closed=True)
+                else:
+                    print(
+                        f"Warning: merge-fix exited with {result.returncode}",
+                        file=sys.stderr,
+                    )
+        else:
+            print(
+                f"Belief {belief_id} set but no expert_repo — skipping KB bookkeeping",
+                file=sys.stderr,
+            )
+    else:
+        print("No belief_id — skipping KB bookkeeping", file=sys.stderr)
+
+    save_pr_state(state)
+    print(f"PR #{pr_number} merge complete", file=sys.stderr)
+
+
 def cmd_security_scan(args):
     """Run a standalone security scan on a PR or branch diff."""
     pr = getattr(args, "pr", None)

@@ -1,10 +1,12 @@
 """Prompt for generating a narrative summary from a completed code review."""
 
-SUMMARIZE_PROMPT = """You are summarizing a code review for a pull request.
+_SUMMARIZE_BEFORE = """You are summarizing a code review for a pull request.
 
 ## Review Report
 
-{report}
+"""
+
+_SUMMARIZE_AFTER = """
 
 ## Instructions
 
@@ -15,4 +17,4 @@ Do not use markdown formatting. Do not include headings or bullet points. Just w
 
 
 def build_summarize_prompt(report: str) -> str:
-    return SUMMARIZE_PROMPT.format(report=report)
+    return _SUMMARIZE_BEFORE + report + _SUMMARIZE_AFTER
