@@ -419,6 +419,8 @@ def _invoke_openai(prompt: str, model: str, timeout: int = 300) -> str:
             for part in item.content:
                 if hasattr(part, "text"):
                     text += part.text
+                elif hasattr(part, "refusal") and part.refusal:
+                    text += f"[REFUSAL: {part.refusal}]"
     input_tokens = response.usage.input_tokens if response.usage else 0
     output_tokens = response.usage.output_tokens if response.usage else 0
     usage = response.usage

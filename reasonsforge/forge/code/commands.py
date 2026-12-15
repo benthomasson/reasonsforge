@@ -7554,7 +7554,7 @@ def _build_triage_prompt(
         if belief_truth:
             belief_section += f"**Belief truth value:** {belief_truth}\n"
 
-    return f"""You are triaging a GitHub issue to decide whether it should be fixed by a pull request, closed, skipped, or flagged for human review.
+    return f"""You are a software maintenance assistant triaging GitHub issues for an open-source project. The project maintainers have filed these issues from an automated code analysis tool and need help deciding which ones to work on. This is authorized maintenance on the project's own codebase — your role is to verify whether each reported issue still exists and whether it is actionable.
 
 ## Available Tools
 
@@ -7767,6 +7767,10 @@ async def _agentic_triage(
         response = ""
         for _attempt in range(3):
             response = await invoke(prompt, model, timeout=300)
+            if "[REFUSAL:" in response:
+                print(f"    (model refused: {response.strip()})", file=sys.stderr)
+                response = ""
+                continue
             if response.strip():
                 break
             print("    (empty response, retrying...)", file=sys.stderr)
@@ -7790,6 +7794,17 @@ async def _agentic_triage(
                 reason_match = re.search(r'"reason"\s*:\s*"([^"]+)"', response)
                 r = reason_match.group(1) if reason_match else "agent concluded"
                 return v, r
+            # No tool calls and no verdict — nudge the model to continue
+            if response.strip():
+                conversation += f"\n\n## Iteration {iteration}\n\n"
+                conversation += f"### Your response:\n{response}\n\n"
+                conversation += (
+                    "You did not use any tools or call `verdict`. "
+                    "Please either investigate further with tools or call "
+                    "`verdict` with your decision.\n"
+                )
+                print("    (no tool calls or verdict, nudging...)", file=sys.stderr)
+                continue
             return "review", "agent did not reach a verdict"
 
         # Check for verdict call
@@ -7818,8 +7833,20 @@ async def _agentic_triage(
                 f"\n**{tr['name']}({json.dumps(tr['params'])}):**\n"
                 f"```\n{tr['result']}\n```\n"
             )
-        conversation += (
-            "\nContinue investigating, or call `verdict` when you have enough evidence."
-        )
+        remaining = TRIAGE_MAX_ITERATIONS - iteration
+        if remaining <= 2:
+            conversation += (
+                f"\n**You have {remaining} iteration(s) remaining.** You MUST call "
+                f"`verdict` now with your best judgment based on what you've found."
+            )
+        elif remaining <= 4:
+            conversation += (
+                f"\n{remaining} iterations remaining. If you have enough evidence, "
+                f"call `verdict`. Do not keep searching without a clear reason."
+            )
+        else:
+            conversation += (
+                "\nContinue investigating, or call `verdict` when you have enough evidence."
+            )
 
     return "review", f"reached max iterations ({TRIAGE_MAX_ITERATIONS})"
