@@ -7210,6 +7210,21 @@ def cmd_triage_issue(args):
     # ── Step 3: Agentic triage — classify and verify ──
 
     db_path = os.path.join(expert_dir, "reasons.db") if expert_dir else None
+
+    # Resolve local repo clone (prefer local over GitHub API)
+    repo_dir = getattr(args, "repo_dir", None)
+    if not repo_dir:
+        repo_name = repo_slug.split("/")[-1] if "/" in repo_slug else repo_slug
+        for candidate in [
+            os.path.join(os.path.expanduser("~"), repo_name),
+            os.path.join(os.getcwd(), repo_name),
+        ]:
+            if os.path.isdir(os.path.join(candidate, ".git")):
+                repo_dir = candidate
+                break
+    if repo_dir:
+        print(f"Using local repo: {repo_dir}", file=sys.stderr)
+
     verdict, reason = asyncio.run(
         _agentic_triage(
             issue_title=issue_title,
@@ -7219,6 +7234,7 @@ def cmd_triage_issue(args):
             repo_slug=repo_slug,
             db_path=db_path,
             model=model,
+            repo_dir=repo_dir,
         )
     )
 
@@ -7597,102 +7613,111 @@ def _execute_triage_tool(
     params: dict,
     repo_slug: str,
     db_path: str | None,
+    repo_dir: str | None = None,
 ) -> str | None:
-    """Execute a triage tool call. Returns result text, or None for verdict."""
+    """Execute a triage tool call. Returns result text, or None for verdict.
+
+    When repo_dir is set, uses local file operations instead of GitHub API.
+    """
     try:
         if name == "read_file":
             path = params.get("path", "")
-            result = subprocess.run(
-                [
-                    "gh",
-                    "api",
-                    f"/repos/{repo_slug}/contents/{path}",
-                    "--jq",
-                    ".content",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode != 0:
-                return f"Error: file not found or could not read: {path}"
-            import base64
-
-            try:
-                content = base64.b64decode(result.stdout.strip()).decode(
-                    "utf-8", errors="replace"
+            if repo_dir:
+                full_path = os.path.join(repo_dir, path)
+                if not os.path.isfile(full_path):
+                    return f"Error: file not found: {path}"
+                try:
+                    content = open(full_path, errors="replace").read()
+                    if len(content) > 10000:
+                        content = (
+                            content[:10000]
+                            + f"\n... (truncated, {len(content)} chars total)"
+                        )
+                    return content
+                except Exception as e:
+                    return f"Error reading file: {e}"
+            else:
+                result = subprocess.run(
+                    ["gh", "api", f"/repos/{repo_slug}/contents/{path}", "--jq", ".content"],
+                    capture_output=True, text=True,
                 )
-                if len(content) > 10000:
-                    content = (
-                        content[:10000]
-                        + f"\n... (truncated, {len(content)} chars total)"
-                    )
-                return content
-            except Exception as e:
-                return f"Error decoding file: {e}"
+                if result.returncode != 0:
+                    return f"Error: file not found or could not read: {path}"
+                import base64
+                try:
+                    content = base64.b64decode(result.stdout.strip()).decode("utf-8", errors="replace")
+                    if len(content) > 10000:
+                        content = content[:10000] + f"\n... (truncated, {len(content)} chars total)"
+                    return content
+                except Exception as e:
+                    return f"Error decoding file: {e}"
 
         elif name == "grep_repo":
-            from urllib.parse import quote
-
             pattern = params.get("pattern", "")
             file_glob = params.get("file_glob", "")
-            # GitHub Code Search doesn't support regex OR (|).
-            # Split on | and search each term separately.
-            terms = [t.strip() for t in pattern.split("|") if t.strip()]
-            if not terms:
-                return f"No matches for: {pattern}"
-            all_output = []
-            import time as _time
-            for idx, term in enumerate(terms[:5]):
-                if idx > 0:
-                    _time.sleep(2)
-                query = f"{term} repo:{repo_slug}"
-                if file_glob:
-                    ext = file_glob.lstrip("*.")
-                    if ext and not "/" in file_glob:
-                        query += f" extension:{ext}"
-                    else:
-                        query += f" path:{file_glob}"
+            if repo_dir:
+                grep_args = ["grep", "-rn", "--include", file_glob if file_glob else "*.py", "-E", pattern, "."]
                 result = subprocess.run(
-                    [
-                        "gh",
-                        "api",
-                        f"/search/code?q={quote(query)}&per_page=5",
-                        "-H",
-                        "Accept: application/vnd.github.text-match+json",
-                        "--jq",
-                        r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"',
-                    ],
-                    capture_output=True,
-                    text=True,
+                    grep_args, capture_output=True, text=True, cwd=repo_dir,
                 )
-                if result.returncode != 0 and "rate limit" in result.stderr.lower():
-                    import time as _time
-                    _time.sleep(10)
-                    continue
-                if result.returncode == 0 and result.stdout.strip():
-                    all_output.append(f"# matches for '{term}':\n{result.stdout.strip()}")
-            if not all_output:
-                return f"No matches for: {pattern}"
-            return "\n\n".join(all_output)
+                output = result.stdout.strip()
+                if not output:
+                    return f"No matches for: {pattern}"
+                lines = output.split("\n")
+                if len(lines) > 30:
+                    output = "\n".join(lines[:30]) + f"\n... ({len(lines)} total matches)"
+                return output
+            else:
+                from urllib.parse import quote
+                terms = [t.strip() for t in pattern.split("|") if t.strip()]
+                if not terms:
+                    return f"No matches for: {pattern}"
+                all_output = []
+                for term in terms[:5]:
+                    query = f"{term} repo:{repo_slug}"
+                    if file_glob:
+                        ext = file_glob.lstrip("*.")
+                        if ext and "/" not in file_glob:
+                            query += f" extension:{ext}"
+                        else:
+                            query += f" path:{file_glob}"
+                    result = subprocess.run(
+                        ["gh", "api", f"/search/code?q={quote(query)}&per_page=5",
+                         "-H", "Accept: application/vnd.github.text-match+json",
+                         "--jq", r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"'],
+                        capture_output=True, text=True,
+                    )
+                    if result.returncode == 0 and result.stdout.strip():
+                        all_output.append(f"# matches for '{term}':\n{result.stdout.strip()}")
+                if not all_output:
+                    return f"No matches for: {pattern}"
+                return "\n\n".join(all_output)
 
         elif name == "list_files":
             path = params.get("path", ".")
-            if path == ".":
-                path = ""
-            result = subprocess.run(
-                [
-                    "gh",
-                    "api",
-                    f"/repos/{repo_slug}/contents/{path}",
-                    "--jq",
-                    r'.[] | "\(.type)\t\(.name)"',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode != 0:
-                return f"Error: could not list directory: {path}"
-            return result.stdout.strip()
+            if repo_dir:
+                target = os.path.join(repo_dir, path) if path and path != "." else repo_dir
+                if not os.path.isdir(target):
+                    return f"Error: could not list directory: {path}"
+                entries = []
+                for entry in sorted(os.listdir(target)):
+                    if entry.startswith("."):
+                        continue
+                    full = os.path.join(target, entry)
+                    kind = "dir" if os.path.isdir(full) else "file"
+                    entries.append(f"{kind}\t{entry}")
+                return "\n".join(entries) if entries else f"Empty directory: {path}"
+            else:
+                if path == ".":
+                    path = ""
+                result = subprocess.run(
+                    ["gh", "api", f"/repos/{repo_slug}/contents/{path}",
+                     "--jq", r'.[] | "\(.type)\t\(.name)"'],
+                    capture_output=True, text=True,
+                )
+                if result.returncode != 0:
+                    return f"Error: could not list directory: {path}"
+                return result.stdout.strip()
 
         elif name == "show_belief":
             if not db_path:
@@ -7744,6 +7769,7 @@ async def _agentic_triage(
     repo_slug: str,
     db_path: str | None,
     model: str = "claude",
+    repo_dir: str | None = None,
 ) -> tuple[str, str]:
     """Run an agentic triage loop. Returns (verdict, reason)."""
     from reasonsforge.llm import invoke_model
@@ -7863,7 +7889,7 @@ async def _agentic_triage(
             name = call.get("name", "")
             params = call.get("params", {})
             print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
-            result = _execute_triage_tool(name, params, repo_slug, db_path)
+            result = _execute_triage_tool(name, params, repo_slug, db_path, repo_dir=repo_dir)
             if result is not None:
                 if len(result) > 8000:
                     result = result[:8000] + "\n... (truncated)"

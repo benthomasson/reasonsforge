@@ -981,6 +981,10 @@ def register_forge_type_commands(parent_subparsers):
         "--auto-close", action="store_true",
         help="Automatically close issues with close or skip verdicts",
     )
+    cs.add_argument(
+        "--repo-dir", default=None,
+        help="Path to local repo clone (auto-detected from ~/repo-name if omitted)",
+    )
 
     # code review-pr
     cs = code_sub.add_parser(
