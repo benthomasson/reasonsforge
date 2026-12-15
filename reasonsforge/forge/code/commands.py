@@ -7316,11 +7316,15 @@ def _post_triage_comment(
 
 _TRIAGE_LABEL_MAP = {
     "fix": "triage-fix",
+    "close": "triage-close",
+    "skip": "triage-skip",
     "review": "triage-review",
 }
 
 _TRIAGE_LABEL_COLORS = {
     "triage-fix": "0E8A16",
+    "triage-close": "5319E7",
+    "triage-skip": "D93F0B",
     "triage-review": "FBCA04",
 }
 
