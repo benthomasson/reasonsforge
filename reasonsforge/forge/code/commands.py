@@ -7072,6 +7072,7 @@ def cmd_triage_issue(args):
     expert_repo_arg = getattr(args, "expert_repo", None)
     repo_slug_arg = getattr(args, "repo_slug", None)
     dry_run = getattr(args, "dry_run", False)
+    post_comment = getattr(args, "comment", False)
 
     if not issue_ref:
         print(
@@ -7131,6 +7132,7 @@ def cmd_triage_issue(args):
     if issue_state != "OPEN":
         print(f"Issue is already {issue_state} — nothing to triage.", file=sys.stderr)
         _triage_verdict("skip", issue_number, "issue already closed")
+        # No comment on closed issues
         sys.exit(TRIAGE_SKIP)
 
     # Extract belief_id from [slug] in title
@@ -7159,12 +7161,15 @@ def cmd_triage_issue(args):
 
                 if belief_truth == "OUT":
                     retracted_at = node.get("retracted_at", "")
+                    close_reason = f"belief {belief_id} is OUT"
                     print(
                         f"Belief is OUT (retracted{' at ' + retracted_at if retracted_at else ''}) "
                         f"— recommend close.",
                         file=sys.stderr,
                     )
-                    _triage_verdict("close", issue_number, f"belief {belief_id} is OUT")
+                    _triage_verdict("close", issue_number, close_reason)
+                    if post_comment and not dry_run:
+                        _post_triage_comment(repo_slug, issue_number, "close", close_reason, belief_id)
                     sys.exit(TRIAGE_CLOSE)
             except KeyError:
                 print(
@@ -7198,6 +7203,9 @@ def cmd_triage_issue(args):
     print(f"Verdict: {verdict} — {reason}", file=sys.stderr)
     _triage_verdict(verdict, issue_number, reason)
 
+    if post_comment and not dry_run:
+        _post_triage_comment(repo_slug, issue_number, verdict, reason, belief_id)
+
     exit_codes = {
         "fix": TRIAGE_FIX,
         "close": TRIAGE_CLOSE,
@@ -7211,6 +7219,41 @@ def _triage_verdict(verdict: str, issue_number: int, reason: str) -> None:
     """Print a machine-readable verdict line to stdout."""
     result = {"verdict": verdict, "issue": issue_number, "reason": reason}
     print(json.dumps(result))
+
+
+_VERDICT_LABELS = {
+    "fix": "Fix",
+    "close": "Close",
+    "skip": "Skip",
+    "review": "Needs Review",
+}
+
+
+def _post_triage_comment(
+    repo_slug: str, issue_number: int, verdict: str, reason: str, belief_id: str | None
+) -> None:
+    """Post a triage verdict as a GitHub issue comment."""
+    label = _VERDICT_LABELS.get(verdict, verdict)
+    lines = [f"**Triage verdict: {label}**", "", reason]
+    if belief_id:
+        lines.append(f"\nBelief: `{belief_id}`")
+
+    comment = "\n".join(lines)
+    result = subprocess.run(
+        [
+            "gh", "issue", "comment", str(issue_number),
+            "--repo", repo_slug,
+            "--body", comment,
+        ],
+        capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        print(f"Posted triage comment on #{issue_number}", file=sys.stderr)
+    else:
+        print(
+            f"Warning: failed to post comment: {result.stderr.strip()}",
+            file=sys.stderr,
+        )
 
 
 def _resolve_expert_dir(

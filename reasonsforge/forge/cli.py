@@ -973,6 +973,10 @@ def register_forge_type_commands(parent_subparsers):
     cs.add_argument(
         "--dry-run", action="store_true", help="Show what would happen without acting",
     )
+    cs.add_argument(
+        "--comment", action="store_true",
+        help="Post the triage verdict as a comment on the issue",
+    )
 
     # code review-pr
     cs = code_sub.add_parser(
