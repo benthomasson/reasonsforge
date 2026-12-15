@@ -7067,6 +7067,7 @@ def cmd_triage_issue(args):
     import re
 
     issue_ref = getattr(args, "issue", None)
+    model = getattr(args, "model", None) or "claude"
     expert_dir_arg = getattr(args, "expert_dir", None)
     expert_repo_arg = getattr(args, "expert_repo", None)
     repo_slug_arg = getattr(args, "repo_slug", None)
@@ -7181,7 +7182,7 @@ def cmd_triage_issue(args):
 
     # ── Step 3: Classify actionability ──
 
-    actionable = _classify_actionability(issue_title, issue_body, belief_id)
+    actionable = _classify_actionability(issue_title, issue_body, belief_id, model=model)
     if not actionable:
         print(
             "Issue appears philosophical/architectural, not code-actionable.",
@@ -7247,73 +7248,62 @@ def _resolve_expert_dir(
     return None
 
 
+TRIAGE_CLASSIFY_PROMPT = """\
+You are triaging a GitHub issue to decide whether it describes a concrete, \
+code-fixable problem or an abstract/philosophical observation that cannot be \
+addressed by a pull request.
+
+## Issue title
+{title}
+
+## Issue body
+{body}
+
+## Belief ID
+{belief_id}
+
+## Instructions
+Classify this issue as one of:
+- **actionable** — The issue describes a specific code bug, missing feature, \
+incorrect behavior, missing dependency, bad configuration, or other problem \
+that can be resolved by changing source code or project files.
+- **not-actionable** — The issue is a philosophical, architectural, economic, \
+governance, or meta-level observation. It may be insightful but cannot be \
+resolved by a pull request.
+
+Respond with ONLY a JSON object (no markdown fences):
+{{"classification": "actionable" or "not-actionable", "reason": "one sentence explanation"}}
+"""
+
+
 def _classify_actionability(
-    title: str, body: str, belief_id: str | None
+    title: str, body: str, belief_id: str | None, *, model: str = "claude"
 ) -> bool:
-    """Heuristic: is this issue about a concrete code problem?
+    """Use an LLM to classify whether this issue is code-actionable.
 
-    Returns True if it looks code-actionable, False if philosophical/architectural.
+    Returns True if actionable, False if philosophical/architectural.
     """
-    combined = (title + " " + body).lower()
+    from .review.reviewer import run_model
 
-    # Indicators that the issue is NOT code-actionable
-    philosophical_markers = [
-        "governance",
-        "philosophical",
-        "architectural observation",
-        "trust model",
-        "economic model",
-        "incentive",
-        "institutional",
-        "sovereignty",
-        "epistemic",
-        "ontological",
-        "normative",
-        "terminal trap",
-        "systemic risk",
-        "meta-",
-    ]
-    philosophical_count = sum(1 for m in philosophical_markers if m in combined)
+    prompt = TRIAGE_CLASSIFY_PROMPT.format(
+        title=title,
+        body=body[:2000],
+        belief_id=belief_id or "(none)",
+    )
 
-    # Indicators that the issue IS code-actionable
-    code_markers = [
-        "function",
-        "method",
-        "class ",
-        "file ",
-        "module",
-        "import",
-        "error",
-        "bug",
-        "crash",
-        "exception",
-        "test",
-        "missing",
-        "add ",
-        "remove ",
-        "fix ",
-        "implement",
-        "refactor",
-        ".py",
-        ".ts",
-        ".js",
-        "def ",
-        "return",
-        "variable",
-        "parameter",
-        "logging",
-        "config",
-        "dependency",
-        "package",
-        "install",
-    ]
-    code_count = sum(1 for m in code_markers if m in combined)
+    print("Classifying actionability...", file=sys.stderr)
+    try:
+        response = asyncio.run(run_model(model, prompt))
+        match = re.search(r"\{.*\}", response, re.DOTALL)
+        if match:
+            result = json.loads(match.group())
+            classification = result.get("classification", "actionable")
+            reason = result.get("reason", "")
+            print(f"  Classification: {classification} — {reason}", file=sys.stderr)
+            return classification == "actionable"
+    except Exception as e:
+        print(f"  Warning: LLM classification failed ({e}), defaulting to actionable", file=sys.stderr)
 
-    # If heavily philosophical and not much code language, skip
-    if philosophical_count >= 3 and code_count < 2:
-        return False
-
-    # Default: assume actionable
     return True
 
 

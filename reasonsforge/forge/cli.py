@@ -957,6 +957,9 @@ def register_forge_type_commands(parent_subparsers):
     )
     cs.add_argument("issue", nargs="?", help="Issue number, URL, or owner/repo#N")
     cs.add_argument(
+        "-m", "--model", default=None, help="Model for actionability classification (default: claude)"
+    )
+    cs.add_argument(
         "--expert-dir", default=None, help="Path to local expert KB directory"
     )
     cs.add_argument(
