@@ -7896,12 +7896,10 @@ async def _agentic_triage(
                 tool_results.append({"name": name, "params": params, "result": result})
                 has_investigated = True
 
-        # If there was a verdict in the same batch and we've now investigated, accept it
-        if has_investigated:
-            for call in tool_calls:
-                if call.get("name") == "verdict":
-                    p = call.get("params", {})
-                    return p.get("verdict", "review"), p.get("reason", "agent verdict")
+        # If verdict came in the same batch as investigation tools, ignore it —
+        # the model wrote the verdict before seeing tool results.
+        # Feed results back and let it decide with actual evidence.
+        had_premature_verdict = any(c.get("name") == "verdict" for c in tool_calls)
 
         conversation += f"\n\n## Iteration {iteration}\n\n"
         conversation += f"### Your response:\n{response}\n\n"
@@ -7911,6 +7909,17 @@ async def _agentic_triage(
                 f"\n**{tr['name']}({json.dumps(tr['params'])}):**\n"
                 f"```\n{tr['result']}\n```\n"
             )
+        if had_premature_verdict:
+            conversation += (
+                "\nYour earlier verdict was ignored because it was submitted "
+                "before you saw the tool results above. Now review the actual "
+                "evidence and call `verdict` with your decision.\n"
+            )
+            print(
+                "    (premature verdict ignored, feeding tool results back...)",
+                file=sys.stderr,
+            )
+
         remaining = TRIAGE_MAX_ITERATIONS - iteration
         if remaining <= 2:
             conversation += (
