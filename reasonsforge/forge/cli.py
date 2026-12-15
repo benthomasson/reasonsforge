@@ -858,6 +858,35 @@ def register_forge_type_commands(parent_subparsers):
         help="Merge method (default: squash)",
     )
 
+    # code fix-pr
+    cs = code_sub.add_parser(
+        "fix-pr",
+        help="Fix review findings on a PR using worker-bee",
+    )
+    cs.add_argument("pr", nargs="?", help="PR number, URL, or owner/repo#N")
+    cs.add_argument(
+        "-m", "--model", default=None, help="Model for worker-bee (default: claude)"
+    )
+    cs.add_argument(
+        "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
+    )
+    cs.add_argument(
+        "--max-turns", type=int, default=20, help="Max worker-bee turns (default: 20)"
+    )
+    cs.add_argument(
+        "--dry-run", action="store_true", help="Run worker-bee in dry-run mode"
+    )
+    cs.add_argument(
+        "--re-review",
+        action="store_true",
+        help="Run review-pr again after fixing",
+    )
+    cs.add_argument(
+        "--task",
+        default=None,
+        help="Override: custom task description instead of fetching review findings",
+    )
+
     # code review-pr
     cs = code_sub.add_parser(
         "review-pr",
@@ -1837,6 +1866,7 @@ def _cmd_code(args):
         cmd_file_issues as _code_file_issues,
         cmd_merge_fix as _code_merge_fix,
         cmd_review_pr as _code_review_pr,
+        cmd_fix_pr as _code_fix_pr,
         cmd_pr_status as _code_pr_status,
         cmd_pr_init as _code_pr_init,
         cmd_merge_pr as _code_merge_pr,
@@ -1890,6 +1920,7 @@ def _cmd_code(args):
         "rebase": _code_rebase,
         "beliefs": _code_beliefs,
         "review-pr": _code_review_pr,
+        "fix-pr": _code_fix_pr,
         "pr-status": _code_pr_status,
         "pr-init": _code_pr_init,
         "merge-pr": _code_merge_pr,
