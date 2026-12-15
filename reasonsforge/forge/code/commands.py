@@ -7109,9 +7109,14 @@ def cmd_triage_issue(args):
     print(f"Fetching issue #{issue_number} from {repo_slug}...", file=sys.stderr)
     issue_result = subprocess.run(
         [
-            "gh", "issue", "view", str(issue_number),
-            "--repo", repo_slug,
-            "--json", "title,body,state,labels",
+            "gh",
+            "issue",
+            "view",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--json",
+            "title,body,state,labels",
         ],
         capture_output=True,
         text=True,
@@ -7171,12 +7176,22 @@ def cmd_triage_issue(args):
                     _triage_verdict("close", issue_number, close_reason)
                     if not dry_run:
                         if post_comment:
-                            _post_triage_comment(repo_slug, issue_number, "close", close_reason, belief_id)
+                            _post_triage_comment(
+                                repo_slug,
+                                issue_number,
+                                "close",
+                                close_reason,
+                                belief_id,
+                            )
                         _apply_triage_label(repo_slug, issue_number, "close")
                         if auto_close:
-                            _auto_close_issue(repo_slug, issue_number, "close", close_reason)
+                            _auto_close_issue(
+                                repo_slug, issue_number, "close", close_reason
+                            )
                         if expert_dir:
-                            _update_issues_registry_triage(expert_dir, belief_id, "close", close_reason)
+                            _update_issues_registry_triage(
+                                expert_dir, belief_id, "close", close_reason
+                            )
                     sys.exit(TRIAGE_CLOSE)
             except KeyError:
                 print(
@@ -7206,6 +7221,14 @@ def cmd_triage_issue(args):
             model=model,
         )
     )
+
+    valid_verdicts = {"fix", "close", "skip", "review"}
+    if verdict not in valid_verdicts:
+        print(
+            f"  Unknown verdict '{verdict}', defaulting to 'review'",
+            file=sys.stderr,
+        )
+        verdict = "review"
 
     print(f"Verdict: {verdict} — {reason}", file=sys.stderr)
     _triage_verdict(verdict, issue_number, reason)
@@ -7254,11 +7277,17 @@ def _post_triage_comment(
     comment = "\n".join(lines)
     result = subprocess.run(
         [
-            "gh", "issue", "comment", str(issue_number),
-            "--repo", repo_slug,
-            "--body", comment,
+            "gh",
+            "issue",
+            "comment",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--body",
+            comment,
         ],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     if result.returncode == 0:
         print(f"Posted triage comment on #{issue_number}", file=sys.stderr)
@@ -7283,20 +7312,39 @@ _TRIAGE_LABEL_COLORS = {
 def _ensure_label_exists(repo_slug: str, label_name: str) -> None:
     """Create the label if it doesn't exist."""
     check = subprocess.run(
-        ["gh", "label", "list", "--repo", repo_slug, "--json", "name",
-         "--jq", f'.[].name | select(. == "{label_name}")'],
-        capture_output=True, text=True,
+        [
+            "gh",
+            "label",
+            "list",
+            "--repo",
+            repo_slug,
+            "--json",
+            "name",
+            "--jq",
+            f'.[].name | select(. == "{label_name}")',
+        ],
+        capture_output=True,
+        text=True,
     )
     if check.returncode == 0 and label_name in check.stdout:
         return
 
     color = _TRIAGE_LABEL_COLORS.get(label_name, "CCCCCC")
     result = subprocess.run(
-        ["gh", "label", "create", label_name,
-         "--repo", repo_slug,
-         "--color", color,
-         "--description", f"Triage verdict: {label_name}"],
-        capture_output=True, text=True,
+        [
+            "gh",
+            "label",
+            "create",
+            label_name,
+            "--repo",
+            repo_slug,
+            "--color",
+            color,
+            "--description",
+            f"Triage verdict: {label_name}",
+        ],
+        capture_output=True,
+        text=True,
     )
     if result.returncode == 0:
         print(f"Created label '{label_name}' on {repo_slug}", file=sys.stderr)
@@ -7305,7 +7353,10 @@ def _ensure_label_exists(repo_slug: str, label_name: str) -> None:
         if "already exists" in stderr.lower():
             pass
         else:
-            print(f"Warning: could not create label '{label_name}': {stderr}", file=sys.stderr)
+            print(
+                f"Warning: could not create label '{label_name}': {stderr}",
+                file=sys.stderr,
+            )
 
 
 def _apply_triage_label(repo_slug: str, issue_number: int, verdict: str) -> None:
@@ -7317,10 +7368,18 @@ def _apply_triage_label(repo_slug: str, issue_number: int, verdict: str) -> None
     _ensure_label_exists(repo_slug, label_name)
 
     result = subprocess.run(
-        ["gh", "issue", "edit", str(issue_number),
-         "--repo", repo_slug,
-         "--add-label", label_name],
-        capture_output=True, text=True,
+        [
+            "gh",
+            "issue",
+            "edit",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--add-label",
+            label_name,
+        ],
+        capture_output=True,
+        text=True,
     )
     if result.returncode == 0:
         print(f"Added label '{label_name}' to #{issue_number}", file=sys.stderr)
@@ -7339,10 +7398,18 @@ def _auto_close_issue(
     comment = f"Auto-closed by triage (verdict: {label}).\n\n{reason}"
 
     result = subprocess.run(
-        ["gh", "issue", "close", str(issue_number),
-         "--repo", repo_slug,
-         "--comment", comment],
-        capture_output=True, text=True,
+        [
+            "gh",
+            "issue",
+            "close",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--comment",
+            comment,
+        ],
+        capture_output=True,
+        text=True,
     )
     if result.returncode == 0:
         print(f"Auto-closed #{issue_number} (verdict: {verdict})", file=sys.stderr)
@@ -7544,33 +7611,53 @@ def _execute_triage_tool(
         if name == "read_file":
             path = params.get("path", "")
             result = subprocess.run(
-                ["gh", "api",
-                 f"/repos/{repo_slug}/contents/{path}",
-                 "--jq", ".content"],
-                capture_output=True, text=True,
+                [
+                    "gh",
+                    "api",
+                    f"/repos/{repo_slug}/contents/{path}",
+                    "--jq",
+                    ".content",
+                ],
+                capture_output=True,
+                text=True,
             )
             if result.returncode != 0:
                 return f"Error: file not found or could not read: {path}"
             import base64
+
             try:
-                content = base64.b64decode(result.stdout.strip()).decode("utf-8", errors="replace")
+                content = base64.b64decode(result.stdout.strip()).decode(
+                    "utf-8", errors="replace"
+                )
                 if len(content) > 10000:
-                    content = content[:10000] + f"\n... (truncated, {len(content)} chars total)"
+                    content = (
+                        content[:10000]
+                        + f"\n... (truncated, {len(content)} chars total)"
+                    )
                 return content
             except Exception as e:
                 return f"Error decoding file: {e}"
 
         elif name == "grep_repo":
+            from urllib.parse import quote
+
             pattern = params.get("pattern", "")
             file_glob = params.get("file_glob", "")
-            query = f"{pattern}+repo:{repo_slug}"
+            query = f"{pattern} repo:{repo_slug}"
             if file_glob:
-                query += f"+path:{file_glob}"
+                query += f" path:{file_glob}"
             result = subprocess.run(
-                ["gh", "api",
-                 f"/search/code?q={query}&per_page=10",
-                 "--jq", r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"'],
-                capture_output=True, text=True,
+                [
+                    "gh",
+                    "api",
+                    f"/search/code?q={quote(query)}&per_page=10",
+                    "-H",
+                    "Accept: application/vnd.github.text-match+json",
+                    "--jq",
+                    r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"',
+                ],
+                capture_output=True,
+                text=True,
             )
             if result.returncode != 0:
                 return f"No results or search error for: {pattern}"
@@ -7582,10 +7669,15 @@ def _execute_triage_tool(
             if path == ".":
                 path = ""
             result = subprocess.run(
-                ["gh", "api",
-                 f"/repos/{repo_slug}/contents/{path}",
-                 "--jq", r'.[] | "\(.type)\t\(.name)"'],
-                capture_output=True, text=True,
+                [
+                    "gh",
+                    "api",
+                    f"/repos/{repo_slug}/contents/{path}",
+                    "--jq",
+                    r'.[] | "\(.type)\t\(.name)"',
+                ],
+                capture_output=True,
+                text=True,
             )
             if result.returncode != 0:
                 return f"Error: could not list directory: {path}"
@@ -7596,6 +7688,7 @@ def _execute_triage_tool(
                 return "Error: no expert KB available"
             belief_id = params.get("belief_id", "")
             from reasonsforge.api import show_node
+
             try:
                 node = show_node(belief_id, db_path=db_path)
                 return json.dumps(node, indent=2, default=str)
@@ -7607,6 +7700,7 @@ def _execute_triage_tool(
                 return "Error: no expert KB available"
             belief_id = params.get("belief_id", "")
             from reasonsforge.api import explain_node
+
             try:
                 node = explain_node(belief_id, db_path=db_path)
                 return json.dumps(node, indent=2, default=str)
@@ -7618,6 +7712,7 @@ def _execute_triage_tool(
                 return "Error: no expert KB available"
             query = params.get("query", "")
             from reasonsforge.api import search
+
             result = search(query=query, db_path=db_path, format="compact")
             return result
 
@@ -7657,11 +7752,18 @@ async def _agentic_triage(
 
     for iteration in range(1, TRIAGE_MAX_ITERATIONS + 1):
         prompt = _build_triage_prompt(
-            issue_title, issue_body, belief_id, belief_truth,
-            tool_desc, conversation,
+            issue_title,
+            issue_body,
+            belief_id,
+            belief_truth,
+            tool_desc,
+            conversation,
         )
 
-        print(f"  Triage iteration {iteration}/{TRIAGE_MAX_ITERATIONS}...", file=sys.stderr)
+        print(
+            f"  Triage iteration {iteration}/{TRIAGE_MAX_ITERATIONS}...",
+            file=sys.stderr,
+        )
         response = ""
         for _attempt in range(3):
             response = await invoke(prompt, model, timeout=300)
@@ -7705,7 +7807,7 @@ async def _agentic_triage(
             result = _execute_triage_tool(name, params, repo_slug, db_path)
             if result is not None:
                 if len(result) > 8000:
-                    result = result[:8000] + f"\n... (truncated)"
+                    result = result[:8000] + "\n... (truncated)"
                 tool_results.append({"name": name, "params": params, "result": result})
 
         conversation += f"\n\n## Iteration {iteration}\n\n"
