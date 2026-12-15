@@ -977,6 +977,10 @@ def register_forge_type_commands(parent_subparsers):
         "--comment", action="store_true",
         help="Post the triage verdict as a comment on the issue",
     )
+    cs.add_argument(
+        "--auto-close", action="store_true",
+        help="Automatically close issues with close or skip verdicts",
+    )
 
     # code review-pr
     cs = code_sub.add_parser(

@@ -7073,6 +7073,7 @@ def cmd_triage_issue(args):
     repo_slug_arg = getattr(args, "repo_slug", None)
     dry_run = getattr(args, "dry_run", False)
     post_comment = getattr(args, "comment", False)
+    auto_close = getattr(args, "auto_close", False)
 
     if not issue_ref:
         print(
@@ -7168,8 +7169,12 @@ def cmd_triage_issue(args):
                         file=sys.stderr,
                     )
                     _triage_verdict("close", issue_number, close_reason)
-                    if post_comment and not dry_run:
-                        _post_triage_comment(repo_slug, issue_number, "close", close_reason, belief_id)
+                    if not dry_run:
+                        if post_comment:
+                            _post_triage_comment(repo_slug, issue_number, "close", close_reason, belief_id)
+                        _apply_triage_label(repo_slug, issue_number, "close")
+                        if auto_close:
+                            _auto_close_issue(repo_slug, issue_number, "close", close_reason)
                     sys.exit(TRIAGE_CLOSE)
             except KeyError:
                 print(
@@ -7203,8 +7208,12 @@ def cmd_triage_issue(args):
     print(f"Verdict: {verdict} — {reason}", file=sys.stderr)
     _triage_verdict(verdict, issue_number, reason)
 
-    if post_comment and not dry_run:
-        _post_triage_comment(repo_slug, issue_number, verdict, reason, belief_id)
+    if not dry_run:
+        if post_comment:
+            _post_triage_comment(repo_slug, issue_number, verdict, reason, belief_id)
+        _apply_triage_label(repo_slug, issue_number, verdict)
+        if auto_close and verdict in ("close", "skip"):
+            _auto_close_issue(repo_slug, issue_number, verdict, reason)
 
     exit_codes = {
         "fix": TRIAGE_FIX,
@@ -7252,6 +7261,90 @@ def _post_triage_comment(
     else:
         print(
             f"Warning: failed to post comment: {result.stderr.strip()}",
+            file=sys.stderr,
+        )
+
+
+_TRIAGE_LABEL_MAP = {
+    "fix": "triage-fix",
+    "review": "triage-review",
+}
+
+_TRIAGE_LABEL_COLORS = {
+    "triage-fix": "0E8A16",
+    "triage-review": "FBCA04",
+}
+
+
+def _ensure_label_exists(repo_slug: str, label_name: str) -> None:
+    """Create the label if it doesn't exist."""
+    check = subprocess.run(
+        ["gh", "label", "list", "--repo", repo_slug, "--json", "name",
+         "--jq", f'.[].name | select(. == "{label_name}")'],
+        capture_output=True, text=True,
+    )
+    if check.returncode == 0 and label_name in check.stdout:
+        return
+
+    color = _TRIAGE_LABEL_COLORS.get(label_name, "CCCCCC")
+    result = subprocess.run(
+        ["gh", "label", "create", label_name,
+         "--repo", repo_slug,
+         "--color", color,
+         "--description", f"Triage verdict: {label_name}"],
+        capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        print(f"Created label '{label_name}' on {repo_slug}", file=sys.stderr)
+    else:
+        stderr = result.stderr.strip()
+        if "already exists" in stderr.lower():
+            pass
+        else:
+            print(f"Warning: could not create label '{label_name}': {stderr}", file=sys.stderr)
+
+
+def _apply_triage_label(repo_slug: str, issue_number: int, verdict: str) -> None:
+    """Add the appropriate triage label to the issue."""
+    label_name = _TRIAGE_LABEL_MAP.get(verdict)
+    if not label_name:
+        return
+
+    _ensure_label_exists(repo_slug, label_name)
+
+    result = subprocess.run(
+        ["gh", "issue", "edit", str(issue_number),
+         "--repo", repo_slug,
+         "--add-label", label_name],
+        capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        print(f"Added label '{label_name}' to #{issue_number}", file=sys.stderr)
+    else:
+        print(
+            f"Warning: failed to add label: {result.stderr.strip()}",
+            file=sys.stderr,
+        )
+
+
+def _auto_close_issue(
+    repo_slug: str, issue_number: int, verdict: str, reason: str
+) -> None:
+    """Close the issue with a comment explaining the triage verdict."""
+    label = _VERDICT_LABELS.get(verdict, verdict)
+    comment = f"Auto-closed by triage (verdict: {label}).\n\n{reason}"
+
+    result = subprocess.run(
+        ["gh", "issue", "close", str(issue_number),
+         "--repo", repo_slug,
+         "--comment", comment],
+        capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        print(f"Auto-closed #{issue_number} (verdict: {verdict})", file=sys.stderr)
+    else:
+        print(
+            f"Warning: failed to close issue: {result.stderr.strip()}",
             file=sys.stderr,
         )
 
