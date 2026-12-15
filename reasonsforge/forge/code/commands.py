@@ -6157,6 +6157,28 @@ Do NOT change files that are not related to the issue.
 
     if not changed_files:
         print("No changes were made.", file=sys.stderr)
+        if not dry_run:
+            comment = (
+                f"worker-bee examined this issue and made no code changes.\n\n"
+                f"The underlying problem may already be fixed. "
+                f"Leaving open for human review.\n\n"
+                f"---\n"
+                f"*Automated by `reasonsforge code fix-issue`*"
+            )
+            subprocess.run(
+                [
+                    "gh", "issue", "comment",
+                    str(issue_number),
+                    "--repo", repo_slug,
+                    "--body", comment,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            print(
+                f"Posted 'already fixed' comment on issue #{issue_number}",
+                file=sys.stderr,
+            )
         if keep_workdir:
             print(f"Work directory kept: {work_dir}", file=sys.stderr)
         else:
