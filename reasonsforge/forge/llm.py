@@ -402,10 +402,22 @@ async def invoke(
     prompt: str, model: str = "claude", timeout: int = DEFAULT_TIMEOUT
 ) -> str:
     """Invoke a model and log the complete request/response turn locally."""
-    with inference_turn(model, prompt) as turn:
-        response = await _invoke_model(prompt, model, timeout)
-        turn.complete(response)
-        return response
+    max_empty_retries = 2
+    for attempt in range(1 + max_empty_retries):
+        with inference_turn(model, prompt) as turn:
+            response = await _invoke_model(prompt, model, timeout)
+            turn.complete(response)
+            if response and response.strip():
+                return response
+            if attempt < max_empty_retries:
+                import sys
+
+                print(
+                    f"  (retry {attempt + 1}/{max_empty_retries}: empty response from {model})",
+                    file=sys.stderr,
+                )
+                continue
+            return response
 
 
 async def _invoke_model(
