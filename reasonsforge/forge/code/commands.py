@@ -6597,6 +6597,164 @@ def cmd_merge_pr(args):
     print(f"PR #{pr_number} merge complete", file=sys.stderr)
 
 
+def cmd_close_issue(args):
+    """Close a GitHub issue and retract the associated belief."""
+    import re
+
+    issue_ref = getattr(args, "issue", None)
+    expert_dir_arg = getattr(args, "expert_dir", None)
+    expert_repo_arg = getattr(args, "expert_repo", None)
+    dry_run = getattr(args, "dry_run", False)
+    no_push = getattr(args, "no_push", False)
+    reason = getattr(args, "reason", "Already fixed — verified by worker-bee")
+    close_reason = getattr(args, "close_reason", "fixed")
+
+    if not issue_ref:
+        print(
+            "Usage: reasonsforge code close-issue <owner/repo#N or issue-number>",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+
+    repo_slug, issue_number = _parse_ref(issue_ref)
+
+    if not repo_slug:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+        )
+        if origin.returncode == 0:
+            m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", origin.stdout.strip())
+            if m:
+                repo_slug = m.group(1)
+        if not repo_slug:
+            print(
+                "Error: could not determine repo slug — use owner/repo#N format",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # ── Step 1: Fetch issue to extract belief_id ──
+
+    issue_result = subprocess.run(
+        [
+            "gh", "issue", "view", str(issue_number),
+            "--repo", repo_slug,
+            "--json", "title,state",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if issue_result.returncode != 0:
+        print(
+            f"Error: could not fetch issue: {issue_result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    issue_data = json.loads(issue_result.stdout)
+    issue_title = issue_data.get("title", "")
+
+    # Extract belief_id from [slug] in title
+    slug_match = re.match(r"\[([^\]]+)\]", issue_title)
+    belief_id = slug_match.group(1) if slug_match else None
+
+    print(f"Issue #{issue_number}: {issue_title[:80]}", file=sys.stderr)
+    if belief_id:
+        print(f"Belief: {belief_id}", file=sys.stderr)
+
+    # ── Step 2: Retract belief if we have one and an expert dir ──
+
+    if belief_id:
+        expert_dir = None
+        if expert_dir_arg:
+            if os.path.isdir(expert_dir_arg):
+                expert_dir = os.path.abspath(expert_dir_arg)
+            else:
+                print(
+                    f"Error: --expert-dir {expert_dir_arg} not found",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+        elif expert_repo_arg:
+            repo_name = expert_repo_arg.split("/")[-1]
+            for candidate in [
+                os.path.expanduser(f"~/{repo_name}"),
+                repo_name,
+            ]:
+                if os.path.isdir(candidate) and os.path.exists(
+                    os.path.join(candidate, "reasons.db")
+                ):
+                    expert_dir = os.path.abspath(candidate)
+                    break
+
+        if expert_dir:
+            db_path = os.path.join(expert_dir, "reasons.db")
+            print(
+                f"Retracting belief {belief_id} in {expert_dir}...",
+                file=sys.stderr,
+            )
+            merge_fix_cmd = [
+                "reasonsforge",
+                "code",
+                "merge-fix",
+                belief_id,
+                "--reason",
+                reason,
+                "--output",
+                db_path,
+                "--close-reason",
+                close_reason,
+            ]
+            if dry_run:
+                merge_fix_cmd.append("--dry-run")
+            if no_push:
+                merge_fix_cmd.append("--no-push")
+
+            result = subprocess.run(merge_fix_cmd, cwd=expert_dir)
+            if result.returncode == 0:
+                print(f"Belief {belief_id} retracted", file=sys.stderr)
+            else:
+                print(
+                    f"Warning: merge-fix exited with {result.returncode}",
+                    file=sys.stderr,
+                )
+        else:
+            print(
+                f"Warning: could not find expert KB directory. "
+                f"Use --expert-dir or --expert-repo to specify it.",
+                file=sys.stderr,
+            )
+
+    # ── Step 3: Close the issue ──
+
+    if dry_run:
+        print(f"[dry-run] Would close issue #{issue_number}", file=sys.stderr)
+    else:
+        close_comment = reason
+        close_result = subprocess.run(
+            [
+                "gh", "issue", "close", str(issue_number),
+                "--repo", repo_slug,
+                "--comment", close_comment,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if close_result.returncode == 0:
+            print(f"Closed issue #{issue_number}", file=sys.stderr)
+        else:
+            print(
+                f"Error closing issue: {close_result.stderr.strip()}",
+                file=sys.stderr,
+            )
+
+    print(f"Done.", file=sys.stderr)
+
+
 def cmd_security_scan(args):
     """Run a standalone security scan on a PR or branch diff."""
     pr = getattr(args, "pr", None)
