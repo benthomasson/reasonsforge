@@ -6122,8 +6122,9 @@ def cmd_merge_pr(args):
         if sha_result.returncode == 0:
             merge_commit = sha_result.stdout.strip()
 
-    mark_merged(state, commit=merge_commit, method=merge_method)
-    save_pr_state(state)
+    if not dry_run:
+        mark_merged(state, commit=merge_commit, method=merge_method)
+        save_pr_state(state)
 
     # Step 2: Expert KB bookkeeping (if belief_id is set)
     belief_id = state.get("belief_id")
@@ -6183,9 +6184,8 @@ def cmd_merge_pr(args):
                     merge_fix_cmd.append("--no-push")
 
                 result = subprocess.run(merge_fix_cmd, cwd=expert_dir)
-                if result.returncode == 0:
+                if result.returncode == 0 and not dry_run:
                     update_bookkeeping(state, retracted=True, network_exported=True)
-                    # Check if an issue was actually closed
                     issue_url = state.get("issue_url")
                     if issue_url:
                         update_bookkeeping(state, issue_closed=True)
@@ -6202,7 +6202,8 @@ def cmd_merge_pr(args):
     else:
         print("No belief_id — skipping KB bookkeeping", file=sys.stderr)
 
-    save_pr_state(state)
+    if not dry_run:
+        save_pr_state(state)
     print(f"PR #{pr_number} merge complete", file=sys.stderr)
 
 
