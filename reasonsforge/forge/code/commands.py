@@ -5689,18 +5689,19 @@ def cmd_fix_pr(args):
                 "gh",
                 "api",
                 f"repos/{repo_slug}/issues/{pr_number}/comments",
-                "--jq",
-                ".[].body",
             ],
             capture_output=True,
             text=True,
         )
         if comments_result.returncode == 0:
-            for comment_body in reversed(comments_result.stdout.split("\n\n")):
-                if "Code Review:" in comment_body and (
-                    "CONCERN" in comment_body or "BLOCK" in comment_body
-                ):
-                    review_body = comment_body
+            try:
+                comments = json.loads(comments_result.stdout)
+            except (json.JSONDecodeError, ValueError):
+                comments = []
+            for comment in reversed(comments):
+                body = comment.get("body", "")
+                if "Code Review:" in body and ("CONCERN" in body or "BLOCK" in body):
+                    review_body = body
                     break
 
         if not review_body:
@@ -6039,9 +6040,7 @@ def cmd_fix_issue(args):
         text=True,
     )
     if clone_result.returncode != 0:
-        print(
-            f"Error: clone failed: {clone_result.stderr.strip()}", file=sys.stderr
-        )
+        print(f"Error: clone failed: {clone_result.stderr.strip()}", file=sys.stderr)
         sys.exit(1)
 
     # Determine default branch
@@ -6141,9 +6140,7 @@ Do NOT change files that are not related to the issue.
 
     edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
     if edit_result.returncode != 0:
-        print(
-            f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr
-        )
+        print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
 
     # ── Step 6: Check for changes, commit, push, create PR ──
 
@@ -6159,18 +6156,22 @@ Do NOT change files that are not related to the issue.
         print("No changes were made.", file=sys.stderr)
         if not dry_run:
             comment = (
-                f"worker-bee examined this issue and made no code changes.\n\n"
-                f"The underlying problem may already be fixed. "
-                f"Leaving open for human review.\n\n"
-                f"---\n"
-                f"*Automated by `reasonsforge code fix-issue`*"
+                "worker-bee examined this issue and made no code changes.\n\n"
+                "The underlying problem may already be fixed. "
+                "Leaving open for human review.\n\n"
+                "---\n"
+                "*Automated by `reasonsforge code fix-issue`*"
             )
             subprocess.run(
                 [
-                    "gh", "issue", "comment",
+                    "gh",
+                    "issue",
+                    "comment",
                     str(issue_number),
-                    "--repo", repo_slug,
-                    "--body", comment,
+                    "--repo",
+                    repo_slug,
+                    "--body",
+                    comment,
                 ],
                 capture_output=True,
                 text=True,
@@ -6222,9 +6223,7 @@ Do NOT change files that are not related to the issue.
         text=True,
     )
     if push_result.returncode != 0:
-        print(
-            f"Error: push failed: {push_result.stderr.strip()}", file=sys.stderr
-        )
+        print(f"Error: push failed: {push_result.stderr.strip()}", file=sys.stderr)
         print(f"Changes are in {repo_dir} — push manually", file=sys.stderr)
         sys.exit(1)
 
@@ -6232,7 +6231,7 @@ Do NOT change files that are not related to the issue.
     pr_title = f"Fix #{issue_number}: {issue_title[:60]}"
     pr_body = f"Closes #{issue_number}\n\n{issue_body[:500]}"
 
-    print(f"Creating PR...", file=sys.stderr)
+    print("Creating PR...", file=sys.stderr)
     pr_create_result = subprocess.run(
         [
             "gh",
@@ -6254,9 +6253,7 @@ Do NOT change files that are not related to the issue.
         text=True,
     )
     if pr_create_result.returncode != 0:
-        print(
-            f"Error creating PR: {pr_create_result.stderr.strip()}", file=sys.stderr
-        )
+        print(f"Error creating PR: {pr_create_result.stderr.strip()}", file=sys.stderr)
         sys.exit(1)
 
     pr_url = pr_create_result.stdout.strip()
@@ -6308,10 +6305,12 @@ Do NOT change files that are not related to the issue.
         if expert_repo:
             review_cmd.extend(["--expert-repo", expert_repo])
         review_cmd.extend(["-m", model])
-        review_cmd.extend([
-            "--github-issue",
-            f"https://github.com/{repo_slug}/issues/{issue_number}",
-        ])
+        review_cmd.extend(
+            [
+                "--github-issue",
+                f"https://github.com/{repo_slug}/issues/{issue_number}",
+            ]
+        )
         subprocess.run(review_cmd)
 
     print(
@@ -6641,9 +6640,14 @@ def cmd_close_issue(args):
 
     issue_result = subprocess.run(
         [
-            "gh", "issue", "view", str(issue_number),
-            "--repo", repo_slug,
-            "--json", "title,state",
+            "gh",
+            "issue",
+            "view",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--json",
+            "title,state",
         ],
         capture_output=True,
         text=True,
@@ -6724,8 +6728,8 @@ def cmd_close_issue(args):
                 )
         else:
             print(
-                f"Warning: could not find expert KB directory. "
-                f"Use --expert-dir or --expert-repo to specify it.",
+                "Warning: could not find expert KB directory. "
+                "Use --expert-dir or --expert-repo to specify it.",
                 file=sys.stderr,
             )
 
@@ -6737,9 +6741,14 @@ def cmd_close_issue(args):
         close_comment = reason
         close_result = subprocess.run(
             [
-                "gh", "issue", "close", str(issue_number),
-                "--repo", repo_slug,
-                "--comment", close_comment,
+                "gh",
+                "issue",
+                "close",
+                str(issue_number),
+                "--repo",
+                repo_slug,
+                "--comment",
+                close_comment,
             ],
             capture_output=True,
             text=True,
@@ -6752,7 +6761,7 @@ def cmd_close_issue(args):
                 file=sys.stderr,
             )
 
-    print(f"Done.", file=sys.stderr)
+    print("Done.", file=sys.stderr)
 
 
 def cmd_security_scan(args):
