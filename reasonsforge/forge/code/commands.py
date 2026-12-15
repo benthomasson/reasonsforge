@@ -5630,6 +5630,261 @@ def cmd_review_pr(args):
     sys.exit(review_proc.returncode)
 
 
+def cmd_fix_pr(args):
+    """Fix review findings on a PR using worker-bee."""
+    import tempfile
+
+    pr_ref = getattr(args, "pr", None)
+    model = getattr(args, "model", None) or "claude"
+    expert_repo = getattr(args, "expert_repo", None)
+    max_turns = getattr(args, "max_turns", 20)
+    dry_run = getattr(args, "dry_run", False)
+    re_review = getattr(args, "re_review", False)
+    task_override = getattr(args, "task", None)
+
+    if not pr_ref:
+        print("Usage: reasonsforge code fix-pr <pr-number-or-url>", file=sys.stderr)
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+    from .pr_state import (
+        add_fix,
+        load_pr_state,
+        save_pr_state,
+    )
+
+    repo_slug, pr_number = _parse_ref(pr_ref)
+    state = load_pr_state(pr_number)
+
+    if state:
+        repo_slug = repo_slug or state["repo"]
+        expert_repo = expert_repo or state.get("expert_repo")
+    elif not repo_slug:
+        print(
+            "Error: fix-pr requires a fully qualified PR ref or an existing state file",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    diff_ref = f"{repo_slug}#{pr_number}"
+
+    # ── Step 1: Fetch the latest review comment ──
+
+    print(f"Fetching review for PR {diff_ref}...", file=sys.stderr)
+
+    review_body = None
+    if task_override:
+        review_body = task_override
+    else:
+        # Look for the latest Code Review comment on the PR
+        comments_result = subprocess.run(
+            [
+                "gh", "api",
+                f"repos/{repo_slug}/issues/{pr_number}/comments",
+                "--jq", ".[].body",
+            ],
+            capture_output=True, text=True,
+        )
+        if comments_result.returncode == 0:
+            for comment_body in reversed(comments_result.stdout.split("\n\n")):
+                if "Code Review:" in comment_body and (
+                    "CONCERN" in comment_body or "BLOCK" in comment_body
+                ):
+                    review_body = comment_body
+                    break
+
+        if not review_body:
+            # Try fetching review comments from the reviews API
+            reviews_result = subprocess.run(
+                [
+                    "gh", "api",
+                    f"repos/{repo_slug}/pulls/{pr_number}/reviews",
+                    "--jq", "[.[] | select(.body != \"\")] | last | .body",
+                ],
+                capture_output=True, text=True,
+            )
+            if reviews_result.returncode == 0 and reviews_result.stdout.strip():
+                review_body = reviews_result.stdout.strip()
+
+    if not review_body:
+        print("No review findings found on this PR.", file=sys.stderr)
+        sys.exit(0)
+
+    print(f"Found review ({len(review_body)} chars)", file=sys.stderr)
+
+    # ── Step 2: Clone repo and checkout PR branch ──
+
+    work_dir = tempfile.mkdtemp(prefix="fix-pr-")
+    repo_dir = os.path.join(work_dir, "repo")
+
+    print(f"Cloning {repo_slug}...", file=sys.stderr)
+    result = subprocess.run(
+        ["gh", "repo", "clone", repo_slug, repo_dir],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print(f"Error: clone failed: {result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+
+    # Checkout the PR branch
+    pr_meta = subprocess.run(
+        [
+            "gh", "pr", "view", str(pr_number),
+            "--repo", repo_slug,
+            "--json", "headRefName",
+        ],
+        capture_output=True, text=True,
+    )
+    if pr_meta.returncode != 0:
+        print(f"Error: could not fetch PR info: {pr_meta.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+    pr_head = json.loads(pr_meta.stdout)["headRefName"]
+
+    subprocess.run(
+        ["git", "fetch", "origin", pr_head],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["git", "checkout", pr_head],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    print(f"Checked out {pr_head}", file=sys.stderr)
+
+    # ── Step 3: Set up expert DB if available ──
+
+    db_path = None
+    if expert_repo:
+        expert_dir = os.path.join(work_dir, "expert")
+        print(f"Cloning expert repo {expert_repo}...", file=sys.stderr)
+        clone_result = subprocess.run(
+            ["gh", "repo", "clone", expert_repo, expert_dir],
+            capture_output=True, text=True,
+        )
+        if clone_result.returncode == 0:
+            if os.path.exists(os.path.join(expert_dir, "reasons.db")):
+                db_path = os.path.join(expert_dir, "reasons.db")
+            elif os.path.exists(os.path.join(expert_dir, "network.json")):
+                db_path = os.path.join(work_dir, "beliefs.db")
+                subprocess.run(
+                    [
+                        "reasonsforge", "--db", db_path,
+                        "import-json", os.path.join(expert_dir, "network.json"),
+                    ],
+                    capture_output=True, text=True,
+                )
+            if db_path:
+                print(f"Expert beliefs available at {db_path}", file=sys.stderr)
+
+    # ── Step 4: Build task and run worker-bee edit ──
+
+    task = f"""\
+Fix the review findings on PR #{pr_number} ({repo_slug}).
+
+## Review Findings
+
+{review_body}
+
+## Instructions
+
+Address each CONCERN and BLOCK finding listed above. For each finding:
+1. Read the relevant file(s) mentioned in the finding
+2. Understand the specific issue being raised
+3. Make the minimal code change that addresses the concern
+4. If the finding mentions a missing test, add test coverage
+
+Do NOT refactor or improve code beyond what the findings require.
+Do NOT change files that are not related to the findings.
+"""
+
+    print("Running worker-bee edit...", file=sys.stderr)
+    edit_cmd = [
+        "worker-bee", "edit", task,
+        "--model", model,
+        "--max-turns", str(max_turns),
+    ]
+    if db_path:
+        edit_cmd.extend(["--db", db_path])
+    if dry_run:
+        edit_cmd.append("--dry-run")
+
+    edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
+    if edit_result.returncode != 0:
+        print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
+
+    # ── Step 5: Check for changes and commit ──
+
+    status_result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    changed_files = status_result.stdout.strip()
+
+    if not changed_files:
+        print("No changes were made.", file=sys.stderr)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    print(f"Changes:\n{changed_files}", file=sys.stderr)
+
+    if dry_run:
+        print("[dry-run] Would commit and push the above changes", file=sys.stderr)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    # Commit
+    subprocess.run(["git", "add", "-A"], cwd=repo_dir)
+    commit_msg = f"Address review findings for PR #{pr_number}"
+    subprocess.run(
+        ["git", "commit", "-m", commit_msg],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+
+    # Get the commit SHA
+    sha_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    commit_sha = sha_result.stdout.strip()[:12]
+
+    # Push
+    print(f"Pushing fix commit {commit_sha} to {pr_head}...", file=sys.stderr)
+    push_result = subprocess.run(
+        ["git", "push", "origin", pr_head],
+        cwd=repo_dir, capture_output=True, text=True,
+    )
+    if push_result.returncode != 0:
+        print(f"Error: push failed: {push_result.stderr.strip()}", file=sys.stderr)
+        print(f"Changes are in {repo_dir} — push manually", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Pushed {commit_sha} to {pr_head}", file=sys.stderr)
+
+    # ── Step 6: Update state ──
+
+    if state:
+        review_index = len(state["reviews"]) - 1 if state["reviews"] else None
+        add_fix(state, commit=commit_sha, summary=commit_msg, review_index=review_index)
+        save_pr_state(state)
+        print(f"State updated: {len(state['fixes'])} fix(es) recorded", file=sys.stderr)
+
+    # Clean up
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+    # ── Step 7: Optionally re-review ──
+
+    if re_review:
+        print("\nRunning re-review...", file=sys.stderr)
+        re_review_cmd = [
+            "reasonsforge", "code", "review-pr", pr_ref,
+        ]
+        if expert_repo:
+            re_review_cmd.extend(["--expert-repo", expert_repo])
+        re_review_cmd.extend(["-m", model])
+        subprocess.run(re_review_cmd)
+
+    print(f"\nFix complete for PR {diff_ref}", file=sys.stderr)
+
+
 def cmd_pr_status(args):
     """Show state of tracked PRs."""
     from .pr_state import format_pr_status, list_pr_states, load_pr_state
