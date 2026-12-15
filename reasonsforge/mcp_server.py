@@ -15,9 +15,11 @@ Add to Claude Code:
 
 import argparse
 from functools import wraps
+from importlib import metadata
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 import uuid
@@ -41,6 +43,8 @@ mcp = FastMCP("reasonsforge")
 
 _db: str | None = None
 _logger = logging.getLogger(__name__)
+_tool_logger = logging.getLogger(f"{__name__}.tool_calls")
+_tool_names: set[str] = set()
 
 
 def _find_db() -> str:
@@ -90,16 +94,17 @@ def _response_size(result) -> tuple[int, int]:
 
 def _log_tool_call(func):
     """Log tool timing and response sizes; payloads are included only at DEBUG."""
+    _tool_names.add(func.__name__)
 
     @wraps(func)
     def wrapped(*args, **kwargs):
         request_id = uuid.uuid4().hex[:12]
         started = time.perf_counter()
-        _logger.info(
+        _tool_logger.info(
             "tool_call_started request_id=%s tool=%s", request_id, func.__name__
         )
-        if _logger.isEnabledFor(logging.DEBUG):
-            _logger.debug(
+        if _tool_logger.isEnabledFor(logging.DEBUG):
+            _tool_logger.debug(
                 "tool_call_arguments request_id=%s tool=%s arguments=%s",
                 request_id,
                 func.__name__,
@@ -111,13 +116,13 @@ def _log_tool_call(func):
             result = func(*args, **kwargs)
         except Exception as exc:
             duration_ms = (time.perf_counter() - started) * 1000
-            _logger.debug(
+            _tool_logger.debug(
                 "tool_call_exception request_id=%s tool=%s error=%s",
                 request_id,
                 func.__name__,
                 str(exc),
             )
-            _logger.warning(
+            _tool_logger.warning(
                 "tool_call_finished request_id=%s tool=%s status=exception "
                 "duration_ms=%.3f error_type=%s",
                 request_id,
@@ -128,26 +133,25 @@ def _log_tool_call(func):
             raise
 
         duration_ms = (time.perf_counter() - started) * 1000
-        if _logger.isEnabledFor(logging.DEBUG):
-            _logger.debug(
+        status = "error" if _returned_error(result) else "ok"
+        response_chars, response_bytes = _response_size(result)
+        if _tool_logger.isEnabledFor(logging.DEBUG):
+            _tool_logger.debug(
                 "tool_call_result request_id=%s tool=%s result=%s",
                 request_id,
                 func.__name__,
                 json.dumps(result, ensure_ascii=False, default=str),
             )
-        if _logger.isEnabledFor(logging.INFO):
-            status = "error" if _returned_error(result) else "ok"
-            response_chars, response_bytes = _response_size(result)
-            _logger.info(
-                "tool_call_finished request_id=%s tool=%s status=%s duration_ms=%.3f "
-                "response_chars=%d response_bytes=%d",
-                request_id,
-                func.__name__,
-                status,
-                duration_ms,
-                response_chars,
-                response_bytes,
-            )
+        _tool_logger.info(
+            "tool_call_finished request_id=%s tool=%s status=%s duration_ms=%.3f "
+            "response_chars=%d response_bytes=%d",
+            request_id,
+            func.__name__,
+            status,
+            duration_ms,
+            response_chars,
+            response_bytes,
+        )
         return result
 
     return wrapped
@@ -208,8 +212,11 @@ class _DailyProcessFileHandler(logging.Handler):
 
 def _configure_logging(level: str, log_dir: str | None = None) -> None:
     """Write timestamped MCP logs to per-process daily files or stderr."""
-    for old_handler in _logger.handlers[:]:
-        _logger.removeHandler(old_handler)
+    loggers = (_logger, _tool_logger)
+    old_handlers = {handler for logger in loggers for handler in logger.handlers}
+    for logger in loggers:
+        logger.handlers.clear()
+    for old_handler in old_handlers:
         old_handler.close()
 
     if log_dir:
@@ -222,19 +229,47 @@ def _configure_logging(level: str, log_dir: str | None = None) -> None:
     )
     formatter.converter = time.gmtime
     handler.setFormatter(formatter)
-    _logger.addHandler(handler)
+    for logger in loggers:
+        logger.addHandler(handler)
+        logger.propagate = False
+        logger.disabled = False
     _logger.setLevel(getattr(logging, level.upper()))
-    _logger.propagate = False
-    _logger.disabled = False
+    _tool_logger.setLevel(logging.DEBUG if level.upper() == "DEBUG" else logging.INFO)
 
 
 def _disable_logging() -> None:
     """Disable request logging unless a destination is explicitly selected."""
-    for handler in _logger.handlers[:]:
-        _logger.removeHandler(handler)
+    loggers = (_logger, _tool_logger)
+    old_handlers = {handler for logger in loggers for handler in logger.handlers}
+    for logger in loggers:
+        logger.handlers.clear()
+    for handler in old_handlers:
         handler.close()
-    _logger.disabled = True
-    _logger.propagate = False
+    for logger in loggers:
+        logger.disabled = True
+        logger.propagate = False
+
+
+def _build_identity() -> tuple[str, str]:
+    """Return installed package version and source commit when available."""
+    try:
+        package_version = metadata.version("reasonsforge")
+    except metadata.PackageNotFoundError:
+        package_version = "unknown"
+
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=2,
+        )
+        commit = result.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = "unknown"
+    return package_version, commit or "unknown"
 
 
 # --- Tier 1: Core ---
@@ -590,13 +625,23 @@ def main():
     else:
         _disable_logging()
     destination = args.log_dir or ("stderr" if args.log_to_stderr else "disabled")
-    _logger.log(
-        _logger.getEffectiveLevel(),
-        "server_started db=%s log_level=%s log_destination=%s",
-        _db,
-        args.log_level,
-        destination,
-    )
+    if not _logger.disabled:
+        package_version, commit = _build_identity()
+        _logger.log(
+            _logger.getEffectiveLevel(),
+            "server_started db=%s log_level=%s log_destination=%s "
+            "version=%s git_sha=%s",
+            _db,
+            args.log_level,
+            destination,
+            package_version,
+            commit,
+        )
+        _tool_logger.info(
+            "mcp_tools_registered count=%d tools=%s",
+            len(_tool_names),
+            ",".join(sorted(_tool_names)),
+        )
     mcp.run()
 
 
