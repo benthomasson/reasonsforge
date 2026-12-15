@@ -7175,6 +7175,8 @@ def cmd_triage_issue(args):
                         _apply_triage_label(repo_slug, issue_number, "close")
                         if auto_close:
                             _auto_close_issue(repo_slug, issue_number, "close", close_reason)
+                        if expert_dir:
+                            _update_issues_registry_triage(expert_dir, belief_id, "close", close_reason)
                     sys.exit(TRIAGE_CLOSE)
             except KeyError:
                 print(
@@ -7214,6 +7216,8 @@ def cmd_triage_issue(args):
         _apply_triage_label(repo_slug, issue_number, verdict)
         if auto_close and verdict in ("close", "skip"):
             _auto_close_issue(repo_slug, issue_number, verdict, reason)
+        if belief_id and expert_dir:
+            _update_issues_registry_triage(expert_dir, belief_id, verdict, reason)
 
     exit_codes = {
         "fix": TRIAGE_FIX,
@@ -7347,6 +7351,35 @@ def _auto_close_issue(
             f"Warning: failed to close issue: {result.stderr.strip()}",
             file=sys.stderr,
         )
+
+
+def _update_issues_registry_triage(
+    expert_dir: str, belief_id: str, verdict: str, reason: str
+) -> None:
+    """Update the issues.json entry with the triage verdict."""
+    project_dir = os.path.join(expert_dir, PROJECT_DIR)
+    issues = _load_issues_registry(project_dir)
+
+    for entry in issues:
+        if entry.get("belief_id") == belief_id:
+            entry["triage_verdict"] = verdict
+            entry["triage_reason"] = reason
+            entry["triaged_at"] = datetime.now(timezone.utc).isoformat(
+                timespec="seconds"
+            )
+            if verdict in ("close", "skip") and entry.get("state") == "open":
+                entry["state"] = "skipped" if verdict == "skip" else "closed"
+            _save_issues_registry(issues, project_dir)
+            print(
+                f"Updated issues.json: {belief_id} triage={verdict}",
+                file=sys.stderr,
+            )
+            return
+
+    print(
+        f"Warning: {belief_id} not found in issues.json",
+        file=sys.stderr,
+    )
 
 
 def _resolve_expert_dir(
