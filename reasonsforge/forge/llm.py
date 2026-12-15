@@ -455,7 +455,7 @@ async def _invoke_model(
                 try:
                     data = json.loads(raw)
                     if data.get("stop_reason") == "tool_use":
-                        _parse_cli_json(raw, model)
+                        result = _parse_cli_json(raw, model)
                         if attempt < max_retries:
                             import sys
 
@@ -464,7 +464,7 @@ async def _invoke_model(
                                 file=sys.stderr,
                             )
                             continue
-                        return _parse_cli_json(raw, model)
+                        return result
                     _parse_cli_json(raw, model)
                 except (json.JSONDecodeError, ValueError):
                     pass
