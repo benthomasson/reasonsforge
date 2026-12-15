@@ -7585,10 +7585,11 @@ Investigate this issue and return a verdict:
 4. When you have enough evidence, call `verdict` with your decision and reason.
 
 Do NOT guess — verify claims against the actual code before deciding.
+You MUST call at least one investigation tool (grep_repo, read_file, list_files, show_belief, explain_belief, or search_beliefs) before calling verdict. Never return a verdict without first looking at the code.
 
 {conversation_history}
 
-Begin by analyzing the issue, then investigate."""
+Begin by investigating the issue with tools. Start with grep_repo or list_files to explore the codebase."""
 
 
 def _execute_triage_tool(
@@ -7740,6 +7741,7 @@ async def _agentic_triage(
     )
 
     conversation = ""
+    has_investigated = False
 
     for iteration in range(1, TRIAGE_MAX_ITERATIONS + 1):
         prompt = _build_triage_prompt(
@@ -7776,37 +7778,69 @@ async def _agentic_triage(
                 continue
 
         if not tool_calls:
-            # Try to extract a verdict from the response text
             verdict_match = re.search(
                 r'"verdict"\s*:\s*"(fix|close|skip|review)"', response
             )
-            if verdict_match:
+            if verdict_match and has_investigated:
                 v = verdict_match.group(1)
                 reason_match = re.search(r'"reason"\s*:\s*"([^"]+)"', response)
                 r = reason_match.group(1) if reason_match else "agent concluded"
                 return v, r
-            # No tool calls and no verdict — nudge the model to continue
             if response.strip():
                 conversation += f"\n\n## Iteration {iteration}\n\n"
                 conversation += f"### Your response:\n{response}\n\n"
-                conversation += (
-                    "You did not use any tools or call `verdict`. "
-                    "Please either investigate further with tools or call "
-                    "`verdict` with your decision.\n"
-                )
-                print("    (no tool calls or verdict, nudging...)", file=sys.stderr)
+                if not has_investigated:
+                    conversation += (
+                        "You MUST investigate the code before giving a verdict. "
+                        "Use `grep_repo` to search for relevant code, `read_file` "
+                        "to read specific files, or `show_belief` / `explain_belief` "
+                        "to check the belief network. Do NOT return a verdict "
+                        "until you have used at least one investigation tool.\n"
+                    )
+                    print(
+                        "    (verdict without investigation, forcing tool use...)",
+                        file=sys.stderr,
+                    )
+                else:
+                    conversation += (
+                        "You did not use any tools or call `verdict`. "
+                        "Please either investigate further with tools or call "
+                        "`verdict` with your decision.\n"
+                    )
+                    print(
+                        "    (no tool calls or verdict, nudging...)",
+                        file=sys.stderr,
+                    )
                 continue
             return "review", "agent did not reach a verdict"
 
-        # Check for verdict call
+        # Check for verdict call — only accept if we've investigated
         for call in tool_calls:
             if call.get("name") == "verdict":
+                if not has_investigated:
+                    break
                 p = call.get("params", {})
                 return p.get("verdict", "review"), p.get("reason", "agent verdict")
 
+        # If verdict was rejected, strip it and process remaining tools
+        non_verdict_calls = [c for c in tool_calls if c.get("name") != "verdict"]
+        if not non_verdict_calls and not has_investigated:
+            conversation += f"\n\n## Iteration {iteration}\n\n"
+            conversation += f"### Your response:\n{response}\n\n"
+            conversation += (
+                "You called `verdict` without investigating the code first. "
+                "You MUST use `grep_repo`, `read_file`, `show_belief`, or "
+                "`explain_belief` to check actual code/beliefs before deciding.\n"
+            )
+            print(
+                "    (verdict without investigation, forcing tool use...)",
+                file=sys.stderr,
+            )
+            continue
+
         # Execute non-verdict tools
         tool_results = []
-        for call in tool_calls:
+        for call in non_verdict_calls:
             name = call.get("name", "")
             params = call.get("params", {})
             print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
@@ -7815,6 +7849,14 @@ async def _agentic_triage(
                 if len(result) > 8000:
                     result = result[:8000] + "\n... (truncated)"
                 tool_results.append({"name": name, "params": params, "result": result})
+                has_investigated = True
+
+        # If there was a verdict in the same batch and we've now investigated, accept it
+        if has_investigated:
+            for call in tool_calls:
+                if call.get("name") == "verdict":
+                    p = call.get("params", {})
+                    return p.get("verdict", "review"), p.get("reason", "agent verdict")
 
         conversation += f"\n\n## Iteration {iteration}\n\n"
         conversation += f"### Your response:\n{response}\n\n"
