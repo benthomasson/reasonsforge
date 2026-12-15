@@ -7469,15 +7469,6 @@ def _resolve_expert_dir(
             ):
                 return os.path.abspath(candidate)
 
-    # Auto-detect: look for common expert KB locations
-    for candidate in [
-        os.path.expanduser("~/worker-bee-expert"),
-    ]:
-        if os.path.isdir(candidate) and os.path.exists(
-            os.path.join(candidate, "reasons.db")
-        ):
-            return os.path.abspath(candidate)
-
     return None
 
 
@@ -7845,8 +7836,6 @@ async def _agentic_triage(
                 f"call `verdict`. Do not keep searching without a clear reason."
             )
         else:
-            conversation += (
-                "\nContinue investigating, or call `verdict` when you have enough evidence."
-            )
+            conversation += "\nContinue investigating, or call `verdict` when you have enough evidence."
 
     return "review", f"reached max iterations ({TRIAGE_MAX_ITERATIONS})"
