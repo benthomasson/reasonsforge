@@ -5643,10 +5643,11 @@ def cmd_fix_pr(args):
     pr_ref = getattr(args, "pr", None)
     model = getattr(args, "model", None) or "claude"
     expert_repo = getattr(args, "expert_repo", None)
-    max_turns = getattr(args, "max_turns", 20)
+    max_turns = getattr(args, "max_turns", 1000)
     dry_run = getattr(args, "dry_run", False)
     re_review = getattr(args, "re_review", False)
     task_override = getattr(args, "task", None)
+    keep_workdir = getattr(args, "keep_workdir", False)
 
     if not pr_ref:
         print("Usage: reasonsforge code fix-pr <pr-number-or-url>", file=sys.stderr)
@@ -5835,6 +5836,8 @@ Do NOT change files that are not related to the findings.
         model,
         "--max-turns",
         str(max_turns),
+        "--ctx-limit-pct",
+        "0",
     ]
     if db_path:
         edit_cmd.extend(["--db", db_path])
@@ -5857,14 +5860,20 @@ Do NOT change files that are not related to the findings.
 
     if not changed_files:
         print("No changes were made.", file=sys.stderr)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
     print(f"Changes:\n{changed_files}", file=sys.stderr)
 
     if dry_run:
         print("[dry-run] Would commit and push the above changes", file=sys.stderr)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
     # Commit
@@ -5910,7 +5919,10 @@ Do NOT change files that are not related to the findings.
         print(f"State updated: {len(state['fixes'])} fix(es) recorded", file=sys.stderr)
 
     # Clean up
-    shutil.rmtree(work_dir, ignore_errors=True)
+    if keep_workdir:
+        print(f"Work directory kept: {work_dir}", file=sys.stderr)
+    else:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
     # ── Step 7: Optionally re-review ──
 
@@ -5938,9 +5950,10 @@ def cmd_fix_issue(args):
     issue_ref = getattr(args, "issue", None)
     model = getattr(args, "model", None) or "claude"
     expert_repo = getattr(args, "expert_repo", None)
-    max_turns = getattr(args, "max_turns", 20)
+    max_turns = getattr(args, "max_turns", 1000)
     dry_run = getattr(args, "dry_run", False)
     auto_review = getattr(args, "review", False)
+    keep_workdir = getattr(args, "keep_workdir", False)
 
     if not issue_ref:
         print(
@@ -6118,6 +6131,8 @@ Do NOT change files that are not related to the issue.
         model,
         "--max-turns",
         str(max_turns),
+        "--ctx-limit-pct",
+        "0",
     ]
     if db_path:
         edit_cmd.extend(["--db", db_path])
@@ -6142,14 +6157,20 @@ Do NOT change files that are not related to the issue.
 
     if not changed_files:
         print("No changes were made.", file=sys.stderr)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
     print(f"Changes:\n{changed_files}", file=sys.stderr)
 
     if dry_run:
         print("[dry-run] Would commit, push, and create PR", file=sys.stderr)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
     # Commit
@@ -6223,7 +6244,10 @@ Do NOT change files that are not related to the issue.
     pr_number_match = re.search(r"/pull/(\d+)", pr_url)
     if not pr_number_match:
         print("Warning: could not extract PR number from URL", file=sys.stderr)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
     pr_number = int(pr_number_match.group(1))
@@ -6244,7 +6268,10 @@ Do NOT change files that are not related to the issue.
     print(f"State file created for PR #{pr_number}", file=sys.stderr)
 
     # Clean up
-    shutil.rmtree(work_dir, ignore_errors=True)
+    if keep_workdir:
+        print(f"Work directory kept: {work_dir}", file=sys.stderr)
+    else:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
     # ── Step 8: Optionally run review ──
 

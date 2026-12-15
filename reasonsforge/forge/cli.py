@@ -871,7 +871,7 @@ def register_forge_type_commands(parent_subparsers):
         "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
     )
     cs.add_argument(
-        "--max-turns", type=int, default=20, help="Max worker-bee turns (default: 20)"
+        "--max-turns", type=int, default=1000, help="Max worker-bee turns (default: 1000)"
     )
     cs.add_argument(
         "--dry-run", action="store_true", help="Run worker-bee in dry-run mode"
@@ -880,6 +880,11 @@ def register_forge_type_commands(parent_subparsers):
         "--re-review",
         action="store_true",
         help="Run review-pr again after fixing",
+    )
+    cs.add_argument(
+        "--keep-workdir",
+        action="store_true",
+        help="Keep the temporary work directory for inspection",
     )
     cs.add_argument(
         "--task",
@@ -900,7 +905,7 @@ def register_forge_type_commands(parent_subparsers):
         "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
     )
     cs.add_argument(
-        "--max-turns", type=int, default=20, help="Max worker-bee turns (default: 20)"
+        "--max-turns", type=int, default=1000, help="Max worker-bee turns (default: 1000)"
     )
     cs.add_argument(
         "--dry-run", action="store_true", help="Run worker-bee but don't push or create PR"
@@ -909,6 +914,11 @@ def register_forge_type_commands(parent_subparsers):
         "--review",
         action="store_true",
         help="Run review-pr after creating the PR",
+    )
+    cs.add_argument(
+        "--keep-workdir",
+        action="store_true",
+        help="Keep the temporary work directory for inspection",
     )
 
     # code review-pr
