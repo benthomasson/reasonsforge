@@ -7045,3 +7045,324 @@ def cmd_merge_fix(args):
             )
 
     print("\nDone.", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# triage-issue
+# ---------------------------------------------------------------------------
+
+# Exit codes for pipeline scripting
+TRIAGE_FIX = 0
+TRIAGE_CLOSE = 10
+TRIAGE_SKIP = 20
+TRIAGE_REVIEW = 30
+
+
+def cmd_triage_issue(args):
+    """Triage a GitHub issue: check belief status, actionability, and whether already fixed.
+
+    Returns a verdict (fix/close/skip/review) with distinct exit codes so a
+    pipeline script can branch on the result.
+    """
+    import re
+
+    issue_ref = getattr(args, "issue", None)
+    expert_dir_arg = getattr(args, "expert_dir", None)
+    expert_repo_arg = getattr(args, "expert_repo", None)
+    repo_slug_arg = getattr(args, "repo_slug", None)
+    dry_run = getattr(args, "dry_run", False)
+
+    if not issue_ref:
+        print(
+            "Usage: reasonsforge code triage-issue <owner/repo#N or issue-number>",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+
+    repo_slug, issue_number = _parse_ref(issue_ref)
+    repo_slug = repo_slug or repo_slug_arg
+
+    if not repo_slug:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+        )
+        if origin.returncode == 0:
+            m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", origin.stdout.strip())
+            if m:
+                repo_slug = m.group(1)
+        if not repo_slug:
+            print(
+                "Error: could not determine repo slug — use owner/repo#N format",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # ── Step 1: Fetch issue ──
+
+    print(f"Fetching issue #{issue_number} from {repo_slug}...", file=sys.stderr)
+    issue_result = subprocess.run(
+        [
+            "gh", "issue", "view", str(issue_number),
+            "--repo", repo_slug,
+            "--json", "title,body,state,labels",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if issue_result.returncode != 0:
+        print(
+            f"Error: could not fetch issue: {issue_result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    issue_data = json.loads(issue_result.stdout)
+    issue_title = issue_data.get("title", "")
+    issue_body = issue_data.get("body", "")
+    issue_state = issue_data.get("state", "OPEN")
+
+    print(f"Issue #{issue_number}: {issue_title[:80]}", file=sys.stderr)
+
+    if issue_state != "OPEN":
+        print(f"Issue is already {issue_state} — nothing to triage.", file=sys.stderr)
+        _triage_verdict("skip", issue_number, "issue already closed")
+        sys.exit(TRIAGE_SKIP)
+
+    # Extract belief_id from [slug] in title
+    slug_match = re.match(r"\[([^\]]+)\]", issue_title)
+    belief_id = slug_match.group(1) if slug_match else None
+
+    if belief_id:
+        print(f"Belief: {belief_id}", file=sys.stderr)
+    else:
+        print("No belief slug found in issue title.", file=sys.stderr)
+
+    # ── Step 2: Check belief truth value ──
+
+    expert_dir = _resolve_expert_dir(expert_dir_arg, expert_repo_arg)
+    belief_truth = None
+
+    if belief_id and expert_dir:
+        db_path = os.path.join(expert_dir, "reasons.db")
+        if os.path.exists(db_path):
+            try:
+                from reasonsforge.api import show_node
+
+                node = show_node(belief_id, db_path=db_path)
+                belief_truth = node.get("truth_value")
+                print(f"Belief truth value: {belief_truth}", file=sys.stderr)
+
+                if belief_truth == "OUT":
+                    retracted_at = node.get("retracted_at", "")
+                    print(
+                        f"Belief is OUT (retracted{' at ' + retracted_at if retracted_at else ''}) "
+                        f"— recommend close.",
+                        file=sys.stderr,
+                    )
+                    _triage_verdict("close", issue_number, f"belief {belief_id} is OUT")
+                    sys.exit(TRIAGE_CLOSE)
+            except KeyError:
+                print(
+                    f"Belief {belief_id} not found in {db_path}",
+                    file=sys.stderr,
+                )
+        else:
+            print(f"Warning: {db_path} not found", file=sys.stderr)
+    elif belief_id and not expert_dir:
+        print(
+            "Warning: no expert KB directory found — skipping belief check. "
+            "Use --expert-dir or --expert-repo.",
+            file=sys.stderr,
+        )
+
+    # ── Step 3: Classify actionability ──
+
+    actionable = _classify_actionability(issue_title, issue_body, belief_id)
+    if not actionable:
+        print(
+            "Issue appears philosophical/architectural, not code-actionable.",
+            file=sys.stderr,
+        )
+        _triage_verdict("skip", issue_number, "not code-actionable")
+        sys.exit(TRIAGE_SKIP)
+
+    # ── Step 4: Quick verification — check if already fixed ──
+
+    if belief_id and issue_body:
+        already_fixed = _quick_verify_fix(issue_body, repo_slug, belief_id=belief_id)
+        if already_fixed:
+            print(
+                f"Quick check suggests the issue may already be fixed: {already_fixed}",
+                file=sys.stderr,
+            )
+            _triage_verdict("review", issue_number, f"possibly already fixed: {already_fixed}")
+            sys.exit(TRIAGE_REVIEW)
+
+    # ── Step 5: Verdict ──
+
+    print("Issue is triaged as actionable — recommend fix.", file=sys.stderr)
+    _triage_verdict("fix", issue_number, "belief is IN and issue is code-actionable")
+    sys.exit(TRIAGE_FIX)
+
+
+def _triage_verdict(verdict: str, issue_number: int, reason: str) -> None:
+    """Print a machine-readable verdict line to stdout."""
+    result = {"verdict": verdict, "issue": issue_number, "reason": reason}
+    print(json.dumps(result))
+
+
+def _resolve_expert_dir(
+    expert_dir_arg: str | None, expert_repo_arg: str | None
+) -> str | None:
+    """Find the local expert KB directory."""
+    if expert_dir_arg:
+        if os.path.isdir(expert_dir_arg):
+            return os.path.abspath(expert_dir_arg)
+        return None
+
+    if expert_repo_arg:
+        repo_name = expert_repo_arg.split("/")[-1]
+        for candidate in [
+            os.path.expanduser(f"~/{repo_name}"),
+            repo_name,
+        ]:
+            if os.path.isdir(candidate) and os.path.exists(
+                os.path.join(candidate, "reasons.db")
+            ):
+                return os.path.abspath(candidate)
+
+    # Auto-detect: look for common expert KB locations
+    for candidate in [
+        os.path.expanduser("~/worker-bee-expert"),
+    ]:
+        if os.path.isdir(candidate) and os.path.exists(
+            os.path.join(candidate, "reasons.db")
+        ):
+            return os.path.abspath(candidate)
+
+    return None
+
+
+def _classify_actionability(
+    title: str, body: str, belief_id: str | None
+) -> bool:
+    """Heuristic: is this issue about a concrete code problem?
+
+    Returns True if it looks code-actionable, False if philosophical/architectural.
+    """
+    combined = (title + " " + body).lower()
+
+    # Indicators that the issue is NOT code-actionable
+    philosophical_markers = [
+        "governance",
+        "philosophical",
+        "architectural observation",
+        "trust model",
+        "economic model",
+        "incentive",
+        "institutional",
+        "sovereignty",
+        "epistemic",
+        "ontological",
+        "normative",
+        "terminal trap",
+        "systemic risk",
+        "meta-",
+    ]
+    philosophical_count = sum(1 for m in philosophical_markers if m in combined)
+
+    # Indicators that the issue IS code-actionable
+    code_markers = [
+        "function",
+        "method",
+        "class ",
+        "file ",
+        "module",
+        "import",
+        "error",
+        "bug",
+        "crash",
+        "exception",
+        "test",
+        "missing",
+        "add ",
+        "remove ",
+        "fix ",
+        "implement",
+        "refactor",
+        ".py",
+        ".ts",
+        ".js",
+        "def ",
+        "return",
+        "variable",
+        "parameter",
+        "logging",
+        "config",
+        "dependency",
+        "package",
+        "install",
+    ]
+    code_count = sum(1 for m in code_markers if m in combined)
+
+    # If heavily philosophical and not much code language, skip
+    if philosophical_count >= 3 and code_count < 2:
+        return False
+
+    # Default: assume actionable
+    return True
+
+
+def _quick_verify_fix(issue_body: str, repo_slug: str, belief_id: str | None = None) -> str | None:
+    """Quick grep-based check for signs the issue is already fixed.
+
+    Only triggers when the belief explicitly claims something is missing/absent
+    and we find it present. Returns a short description if evidence found.
+    """
+    import re
+
+    if not belief_id:
+        return None
+
+    # Only run quick-verify for negation beliefs (claims something is missing)
+    negation_markers = [
+        "does-not-contain", "lacks-", "missing-", "no-", "absent-",
+        "without-", "undeclares-", "not-found", "not-present",
+    ]
+    is_negation = any(m in belief_id for m in negation_markers)
+    if not is_negation:
+        return None
+
+    # Extract the subject — backtick-wrapped identifiers in the body
+    patterns_to_check = []
+    backtick_matches = re.findall(r"`([^`]+)`", issue_body)
+    for match in backtick_matches:
+        if re.match(r"^[a-zA-Z_][a-zA-Z0-9_./-]*$", match) and len(match) > 3:
+            patterns_to_check.append(match)
+
+    if not patterns_to_check:
+        return None
+
+    for pattern in patterns_to_check[:3]:
+        search_result = subprocess.run(
+            [
+                "gh", "api",
+                f"/search/code?q={pattern}+repo:{repo_slug}",
+                "--jq", ".total_count",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if search_result.returncode == 0:
+            try:
+                count = int(search_result.stdout.strip())
+                if count > 0:
+                    return f"`{pattern}` found in repo ({count} matches)"
+            except ValueError:
+                continue
+
+    return None
