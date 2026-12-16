@@ -9,7 +9,8 @@
 #   generate-stories       — generate Feed stories from beliefs
 #   code-review            — multi-model code review with observation tools
 #   cluster-derive         — discover clusters and run batch derive-review-repair
-#   pr-review              — end-to-end PR review: clone, fetch CI, beliefs, review, comment
+#   pr-review              — end-to-end PR review: clone, CI status, beliefs, review, comment
+#   triage-issue           — agentic issue triage: belief check, actionability, verdict
 #
 # Mode 1: Edge API (set EDGE_BASE_URL + EDGE_TOKEN + TASK_ID)
 #   Downloads DB/sources from the edge API, reports progress,
@@ -1011,8 +1012,6 @@ print(len(data.get('clusters', [])))
 run_pr_review() {
     post_status "running" "init" "Starting pr-review"
 
-    # ── Parse TASK_CONFIG ──
-
     if [ -z "$TASK_CONFIG" ]; then
         fail "pr-review requires TASK_CONFIG with at least 'pr' and 'repo'"
     fi
@@ -1047,6 +1046,12 @@ cfg = json.load(sys.stdin)
 print(cfg.get('expert_repo', ''))
 " 2>/dev/null || true)
 
+    PR_OUTPUT_DIR=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('output_dir', ''))
+" 2>/dev/null || true)
+
     if [ -z "$PR_NUMBER" ] || [ -z "$PR_REPO" ]; then
         fail "pr-review requires 'pr' (number) and 'repo' (owner/name) in TASK_CONFIG"
     fi
@@ -1057,149 +1062,145 @@ print(cfg.get('expert_repo', ''))
 
     export GH_TOKEN="$GITHUB_TOKEN"
 
-    # Get beliefs DB: clone expert repo, or copy mounted DB to writable location
-    WORK_DB="$WORK_DIR/beliefs.db"
-    if [ -n "$PR_EXPERT_REPO" ]; then
+    REVIEW_ARGS=("$PR_REPO#$PR_NUMBER")
+    REVIEW_ARGS+=(--model "$MODEL")
+
+    if [ -n "$PR_EXPERT_REPO" ] && [ "$PR_RUN_BELIEFS" != "False" ] && [ "$PR_RUN_BELIEFS" != "false" ] && [ "$PR_RUN_BELIEFS" != "0" ]; then
+        REVIEW_ARGS+=(--expert-repo "$PR_EXPERT_REPO")
+    else
+        REVIEW_ARGS+=(--no-beliefs)
+    fi
+
+    if [ "$PR_POST_COMMENT" = "False" ] || [ "$PR_POST_COMMENT" = "false" ] || [ "$PR_POST_COMMENT" = "0" ]; then
+        REVIEW_ARGS+=(--no-comment)
+    fi
+
+    if [ -n "$PR_OUTPUT_DIR" ]; then
+        REVIEW_ARGS+=(-d "$PR_OUTPUT_DIR")
+    else
+        REVIEW_ARGS+=(-d "$WORK_DIR/review-output")
+    fi
+
+    post_status "running" "review" "Reviewing PR #$PR_NUMBER on $PR_REPO"
+
+    set +eE
+    reasonsforge code review-pr "${REVIEW_ARGS[@]}" 2>&1 | while IFS= read -r line; do
+        echo "$line"
+        case "$line" in
+            *"clone"*|*"Clone"*)    post_status "running" "clone" "$line" ;;
+            *"CI"*|*"check"*)       post_status "running" "ci" "$line" ;;
+            *"belief"*|*"search"*)  post_status "running" "beliefs" "$line" ;;
+            *"review"*|*"Review"*)  post_status "running" "review" "$line" ;;
+            *"comment"*|*"Comment"*) post_status "running" "comment" "$line" ;;
+        esac
+    done
+    REVIEW_EXIT=${PIPESTATUS[0]}
+    set -eE
+
+    if [ "$REVIEW_EXIT" -ne 0 ]; then
+        fail "review-pr exited with code $REVIEW_EXIT"
+    fi
+
+    post_status "completed" "done" "PR review complete for #$PR_NUMBER"
+}
+
+# ═══════════════════════════════════════════
+# Task: triage-issue
+# ═══════════════════════════════════════════
+
+run_triage_issue() {
+    post_status "running" "init" "Starting triage-issue"
+
+    if [ -z "$TASK_CONFIG" ]; then
+        fail "triage-issue requires TASK_CONFIG with at least 'issue' and 'repo'"
+    fi
+
+    ISSUE_NUMBER=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('issue', ''))
+" 2>/dev/null || true)
+
+    ISSUE_REPO=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('repo', ''))
+" 2>/dev/null || true)
+
+    ISSUE_EXPERT_REPO=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('expert_repo', ''))
+" 2>/dev/null || true)
+
+    ISSUE_POST_COMMENT=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('post_comment', True))
+" 2>/dev/null || true)
+
+    ISSUE_AUTO_CLOSE=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('auto_close', False))
+" 2>/dev/null || true)
+
+    if [ -z "$ISSUE_NUMBER" ] || [ -z "$ISSUE_REPO" ]; then
+        fail "triage-issue requires 'issue' (number) and 'repo' (owner/name) in TASK_CONFIG"
+    fi
+
+    if [ -z "$GITHUB_TOKEN" ]; then
+        fail "triage-issue requires GITHUB_TOKEN"
+    fi
+
+    export GH_TOKEN="$GITHUB_TOKEN"
+
+    TRIAGE_ARGS=("$ISSUE_REPO#$ISSUE_NUMBER")
+    TRIAGE_ARGS+=(--model "$MODEL")
+    TRIAGE_ARGS+=(--repo-slug "$ISSUE_REPO")
+
+    if [ -n "$ISSUE_EXPERT_REPO" ]; then
+        TRIAGE_ARGS+=(--expert-repo "$ISSUE_EXPERT_REPO")
+
+        # Clone expert repo for local belief access
         EXPERT_DIR="/home/forge/expert"
-        post_status "running" "expert" "Cloning expert repo $PR_EXPERT_REPO"
-        if gh repo clone "$PR_EXPERT_REPO" "$EXPERT_DIR" 2>&1; then
-            echo "[$(date +%H:%M:%S)] Cloned expert repo"
-        else
-            echo "[$(date +%H:%M:%S)] [warn] Failed to clone expert repo $PR_EXPERT_REPO"
-        fi
-        if [ -f "$EXPERT_DIR/reasons.db" ]; then
-            cp "$EXPERT_DIR/reasons.db" "$WORK_DB"
-            DB_PATH="$WORK_DB"
-            echo "[$(date +%H:%M:%S)] Loaded beliefs DB from $PR_EXPERT_REPO ($(stat -c%s "$DB_PATH" 2>/dev/null || stat -f%z "$DB_PATH") bytes)"
-        elif [ -f "$EXPERT_DIR/network.json" ]; then
-            post_status "running" "expert" "Importing beliefs from network.json"
-            reasonsforge --db "$WORK_DB" import-json "$EXPERT_DIR/network.json" 2>&1
-            DB_PATH="$WORK_DB"
-            BELIEF_COUNT=$(reasons --db "$DB_PATH" list 2>/dev/null | wc -l | tr -d ' ' || echo "0")
-            echo "[$(date +%H:%M:%S)] Imported $BELIEF_COUNT beliefs from $PR_EXPERT_REPO/network.json"
-        else
-            echo "[$(date +%H:%M:%S)] [warn] No reasons.db or network.json in $PR_EXPERT_REPO"
-        fi
-    elif [ -f "$DB_PATH" ]; then
-        cp "$DB_PATH" "$WORK_DB"
-        DB_PATH="$WORK_DB"
-        echo "[$(date +%H:%M:%S)] Copied mounted beliefs DB to $DB_PATH ($(stat -c%s "$DB_PATH" 2>/dev/null || stat -f%z "$DB_PATH") bytes)"
-    fi
-
-    # ── Step 1: Clone repo and fetch PR branch ──
-
-    post_status "running" "clone" "Cloning $PR_REPO"
-
-    REPO_DIR="/home/forge/repo"
-    if [ ! -d "$REPO_DIR/.git" ]; then
-        gh repo clone "$PR_REPO" "$REPO_DIR" -- --no-checkout 2>&1
-    fi
-    cd "$REPO_DIR"
-
-    PR_BASE=$(gh pr view "$PR_NUMBER" --repo "$PR_REPO" --json baseRefName --jq '.baseRefName' 2>/dev/null || echo "main")
-    PR_HEAD=$(gh pr view "$PR_NUMBER" --repo "$PR_REPO" --json headRefName --jq '.headRefName' 2>/dev/null || echo "")
-
-    post_status "running" "fetch" "Fetching $PR_BASE and PR #$PR_NUMBER"
-
-    git fetch origin "$PR_BASE" 2>&1 || true
-    git checkout -B "$PR_BASE" "origin/$PR_BASE" 2>&1 || git checkout "$PR_BASE" 2>&1 || true
-    git fetch origin "pull/$PR_NUMBER/head:pr-$PR_NUMBER" --force 2>&1
-
-    # Create a local branch matching the PR's headRefName so tools that
-    # resolve the ref from GitHub can find it for git diff
-    if [ -n "$PR_HEAD" ] && [ "$PR_HEAD" != "pr-$PR_NUMBER" ]; then
-        git branch -f "$PR_HEAD" "pr-$PR_NUMBER" 2>/dev/null || true
-    fi
-
-    echo "[$(date +%H:%M:%S)] PR #$PR_NUMBER: base=$PR_BASE, head=$PR_HEAD, branch=pr-$PR_NUMBER"
-
-    # ── Step 2: Fetch CI status ──
-
-    post_status "running" "ci" "Fetching CI status for PR #$PR_NUMBER"
-
-    CI_STATUS_PATH="$WORK_DIR/ci-status.md"
-    {
-        echo "| Job | Status | Duration |"
-        echo "|-----|--------|----------|"
-        { gh pr checks "$PR_NUMBER" --repo "$PR_REPO" 2>/dev/null || true; } | while IFS=$'\t' read -r name status duration url rest; do
-            echo "| $name | $status | $duration |"
-        done
-    } > "$CI_STATUS_PATH"
-
-    RUN_ID=$(gh pr checks "$PR_NUMBER" --repo "$PR_REPO" --json link --jq '.[0].link' 2>/dev/null | grep -oP 'runs/\K[0-9]+' || true)
-    if [ -n "$RUN_ID" ]; then
-        SUMMARY=$(gh run view "$RUN_ID" --repo "$PR_REPO" --log 2>/dev/null | grep -E "passed.*in [0-9]" | tail -1 | awk -F'\t' '{print $NF}' | sed 's/^.*Z //' | sed 's/^[= ]*//' | sed 's/[= ]*$//' || true)
-        if [ -n "$SUMMARY" ]; then
-            echo "" >> "$CI_STATUS_PATH"
-            echo "**Test Summary:** $SUMMARY" >> "$CI_STATUS_PATH"
-        fi
-    fi
-
-    CHECK_COUNT=$(grep -c '| test\|| build' "$CI_STATUS_PATH" || echo 0)
-    echo "[$(date +%H:%M:%S)] $CHECK_COUNT CI check(s) found"
-
-    # ── Step 3: Run agentic beliefs search ──
-
-    echo "[$(date +%H:%M:%S)] Beliefs DB path: $DB_PATH (exists: $([ -f "$DB_PATH" ] && echo yes || echo no))"
-    if [ "$PR_RUN_BELIEFS" = "True" ] || [ "$PR_RUN_BELIEFS" = "true" ] || [ "$PR_RUN_BELIEFS" = "1" ]; then
-        if [ -f "$DB_PATH" ]; then
-            post_status "running" "beliefs" "Running agentic beliefs search"
-
-            set +eE
-            reasonsforge code beliefs "$PR_NUMBER" \
-                --db "$DB_PATH" \
-                --repo "$REPO_DIR" \
-                -b "pr-$PR_NUMBER" \
-                --base "$PR_BASE" \
-                --model "$MODEL" \
-                2>&1 | while IFS= read -r line; do
-                echo "$line"
-                case "$line" in
-                    *"iteration"*)  post_status "running" "beliefs" "$line" ;;
-                    *"select"*)     post_status "running" "beliefs" "$line" ;;
-                    *"search"*)     post_status "running" "beliefs" "$line" ;;
-                    *"Done"*)       post_status "running" "beliefs" "$line" ;;
-                esac
-            done
-            BELIEFS_EXIT=${PIPESTATUS[0]}
-            set -eE
-
-            if [ "$BELIEFS_EXIT" -ne 0 ]; then
-                echo "[$(date +%H:%M:%S)] [warn] Beliefs search exited with $BELIEFS_EXIT, continuing with review"
+        if gh repo clone "$ISSUE_EXPERT_REPO" "$EXPERT_DIR" 2>&1; then
+            echo "[$(date +%H:%M:%S)] Cloned expert repo $ISSUE_EXPERT_REPO"
+            if [ -d "$EXPERT_DIR" ]; then
+                TRIAGE_ARGS+=(--expert-dir "$EXPERT_DIR")
             fi
         else
-            echo "[$(date +%H:%M:%S)] No beliefs database, skipping beliefs search"
+            echo "[$(date +%H:%M:%S)] [warn] Failed to clone expert repo $ISSUE_EXPERT_REPO"
         fi
     fi
 
-    # ── Step 4: Run code review ──
-
-    export REPO_DIR
-    export TASK_CONFIG=$(python3 -c "
-import sys, json
-cfg = json.loads(sys.argv[1])
-cfg['branch'] = 'pr-$PR_NUMBER'
-cfg['base'] = '$PR_BASE'
-print(json.dumps(cfg))
-" "$TASK_CONFIG")
-
-    run_code_review
-
-    # ── Step 5: Post comment to PR ──
-
-    REPORT_FILE="$WORK_DIR/review-output/report.md"
-
-    if [ "$PR_POST_COMMENT" = "True" ] || [ "$PR_POST_COMMENT" = "true" ] || [ "$PR_POST_COMMENT" = "1" ]; then
-        if [ -f "$REPORT_FILE" ]; then
-            post_status "running" "comment" "Posting review to PR #$PR_NUMBER"
-            COMMENT_URL=$(gh pr comment "$PR_NUMBER" --repo "$PR_REPO" --body-file "$REPORT_FILE" 2>&1) || true
-            echo "[$(date +%H:%M:%S)] $COMMENT_URL"
-        else
-            echo "[$(date +%H:%M:%S)] [warn] No report to post"
-        fi
+    if [ "$ISSUE_POST_COMMENT" = "True" ] || [ "$ISSUE_POST_COMMENT" = "true" ] || [ "$ISSUE_POST_COMMENT" = "1" ]; then
+        TRIAGE_ARGS+=(--comment)
     fi
 
-    post_status "completed" "done" "PR review complete: $VERDICT"
+    if [ "$ISSUE_AUTO_CLOSE" = "True" ] || [ "$ISSUE_AUTO_CLOSE" = "true" ] || [ "$ISSUE_AUTO_CLOSE" = "1" ]; then
+        TRIAGE_ARGS+=(--auto-close)
+    fi
+
+    post_status "running" "triage" "Triaging issue #$ISSUE_NUMBER on $ISSUE_REPO"
+
+    set +eE
+    reasonsforge code triage-issue "${TRIAGE_ARGS[@]}" 2>&1 | while IFS= read -r line; do
+        echo "$line"
+        case "$line" in
+            *"belief"*|*"Belief"*)   post_status "running" "beliefs" "$line" ;;
+            *"iteration"*)           post_status "running" "triage" "$line" ;;
+            *"verdict"*|*"Verdict"*) post_status "running" "verdict" "$line" ;;
+        esac
+    done
+    TRIAGE_EXIT=${PIPESTATUS[0]}
+    set -eE
+
+    if [ "$TRIAGE_EXIT" -ne 0 ]; then
+        fail "triage-issue exited with code $TRIAGE_EXIT"
+    fi
+
+    post_status "completed" "done" "Triage complete for issue #$ISSUE_NUMBER"
 }
 
 # ═══════════════════════════════════════════
@@ -1242,6 +1243,9 @@ case "$TASK_TYPE" in
         ;;
     pr-review)
         run_pr_review
+        ;;
+    triage-issue)
+        run_triage_issue
         ;;
     *)
         fail "Unknown task type: $TASK_TYPE"
