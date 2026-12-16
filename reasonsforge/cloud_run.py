@@ -101,6 +101,7 @@ TASK_TYPES = [
     "cluster-derive",
     "pr-review",
     "triage-issue",
+    "fix-issue",
     "walk-commits",
     "diary-update",
     "project-track",

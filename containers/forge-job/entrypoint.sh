@@ -11,6 +11,7 @@
 #   cluster-derive         — discover clusters and run batch derive-review-repair
 #   pr-review              — end-to-end PR review: clone, CI status, beliefs, review, comment
 #   triage-issue           — agentic issue triage: belief check, actionability, verdict
+#   fix-issue              — clone repo, run worker-bee on issue, push fix branch, open PR
 #
 # Mode 1: Edge API (set EDGE_BASE_URL + EDGE_TOKEN + TASK_ID)
 #   Downloads DB/sources from the edge API, reports progress,
@@ -1204,6 +1205,93 @@ print(cfg.get('auto_close', False))
 }
 
 # ═══════════════════════════════════════════
+# Task: fix-issue
+# ═══════════════════════════════════════════
+
+run_fix_issue() {
+    post_status "running" "init" "Starting fix-issue"
+
+    if [ -z "$TASK_CONFIG" ]; then
+        fail "fix-issue requires TASK_CONFIG with at least 'issue' and 'repo'"
+    fi
+
+    ISSUE_NUMBER=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('issue', ''))
+" 2>/dev/null || true)
+
+    ISSUE_REPO=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('repo', ''))
+" 2>/dev/null || true)
+
+    ISSUE_EXPERT_REPO=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('expert_repo', ''))
+" 2>/dev/null || true)
+
+    ISSUE_MAX_TURNS=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('max_turns', 1000))
+" 2>/dev/null || true)
+
+    ISSUE_RUN_REVIEW=$(echo "$TASK_CONFIG" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+print(cfg.get('review', False))
+" 2>/dev/null || true)
+
+    if [ -z "$ISSUE_NUMBER" ] || [ -z "$ISSUE_REPO" ]; then
+        fail "fix-issue requires 'issue' (number) and 'repo' (owner/name) in TASK_CONFIG"
+    fi
+
+    if [ -z "$GITHUB_TOKEN" ]; then
+        fail "fix-issue requires GITHUB_TOKEN"
+    fi
+
+    export GH_TOKEN="$GITHUB_TOKEN"
+
+    FIX_ARGS=("$ISSUE_REPO#$ISSUE_NUMBER")
+    FIX_ARGS+=(--model "$MODEL")
+    FIX_ARGS+=(--max-turns "$ISSUE_MAX_TURNS")
+
+    if [ -n "$ISSUE_EXPERT_REPO" ]; then
+        FIX_ARGS+=(--expert-repo "$ISSUE_EXPERT_REPO")
+    fi
+
+    if [ "$ISSUE_RUN_REVIEW" = "True" ] || [ "$ISSUE_RUN_REVIEW" = "true" ] || [ "$ISSUE_RUN_REVIEW" = "1" ]; then
+        FIX_ARGS+=(--review)
+    fi
+
+    post_status "running" "fix" "Fixing issue #$ISSUE_NUMBER on $ISSUE_REPO"
+
+    set +eE
+    reasonsforge code fix-issue "${FIX_ARGS[@]}" 2>&1 | while IFS= read -r line; do
+        echo "$line"
+        case "$line" in
+            *"clone"*|*"Clone"*)     post_status "running" "clone" "$line" ;;
+            *"branch"*|*"Branch"*)   post_status "running" "branch" "$line" ;;
+            *"worker-bee"*|*"turn"*) post_status "running" "fix" "$line" ;;
+            *"push"*|*"Push"*)       post_status "running" "push" "$line" ;;
+            *"PR"*|*"pull request"*) post_status "running" "pr" "$line" ;;
+            *"review"*|*"Review"*)   post_status "running" "review" "$line" ;;
+        esac
+    done
+    FIX_EXIT=${PIPESTATUS[0]}
+    set -eE
+
+    if [ "$FIX_EXIT" -ne 0 ]; then
+        fail "fix-issue exited with code $FIX_EXIT"
+    fi
+
+    post_status "completed" "done" "Fix complete for issue #$ISSUE_NUMBER"
+}
+
+# ═══════════════════════════════════════════
 # Dispatch
 # ═══════════════════════════════════════════
 
@@ -1246,6 +1334,9 @@ case "$TASK_TYPE" in
         ;;
     triage-issue)
         run_triage_issue
+        ;;
+    fix-issue)
+        run_fix_issue
         ;;
     *)
         fail "Unknown task type: $TASK_TYPE"
