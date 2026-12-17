@@ -5807,6 +5807,28 @@ def cmd_fix_pr(args):
             if db_path:
                 print(f"Expert beliefs available at {db_path}", file=sys.stderr)
 
+    # ── Step 3b: Install test dependencies if available ──
+
+    pyproject_path = os.path.join(repo_dir, "pyproject.toml")
+    if os.path.exists(pyproject_path):
+        print("Installing test dependencies...", file=sys.stderr)
+        install_result = subprocess.run(
+            ["pip", "install", "-e", ".[test]", "--quiet"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
+        if install_result.returncode == 0:
+            print("Test dependencies installed", file=sys.stderr)
+        else:
+            subprocess.run(
+                ["pip", "install", "pytest", "--quiet"],
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+            )
+            print("pytest installed (no [test] extra found)", file=sys.stderr)
+
     # ── Step 4: Build task and run worker-bee edit ──
 
     task = f"""\
@@ -6097,6 +6119,29 @@ def cmd_fix_issue(args):
                 )
             if db_path:
                 print(f"Expert beliefs available at {db_path}", file=sys.stderr)
+
+    # ── Step 4b: Install test dependencies if available ──
+
+    pyproject_path = os.path.join(repo_dir, "pyproject.toml")
+    if os.path.exists(pyproject_path):
+        print("Installing test dependencies...", file=sys.stderr)
+        install_result = subprocess.run(
+            ["pip", "install", "-e", ".[test]", "--quiet"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
+        if install_result.returncode == 0:
+            print("Test dependencies installed", file=sys.stderr)
+        else:
+            # Fall back to just pytest if [test] extra doesn't exist
+            subprocess.run(
+                ["pip", "install", "pytest", "--quiet"],
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+            )
+            print("pytest installed (no [test] extra found)", file=sys.stderr)
 
     # ── Step 5: Build task and run worker-bee edit ──
 
