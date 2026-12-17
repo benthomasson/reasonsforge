@@ -871,7 +871,10 @@ def register_forge_type_commands(parent_subparsers):
         "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
     )
     cs.add_argument(
-        "--max-turns", type=int, default=1000, help="Max worker-bee turns (default: 1000)"
+        "--max-turns",
+        type=int,
+        default=1000,
+        help="Max worker-bee turns (default: 1000)",
     )
     cs.add_argument(
         "--dry-run", action="store_true", help="Run worker-bee in dry-run mode"
@@ -905,10 +908,15 @@ def register_forge_type_commands(parent_subparsers):
         "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
     )
     cs.add_argument(
-        "--max-turns", type=int, default=1000, help="Max worker-bee turns (default: 1000)"
+        "--max-turns",
+        type=int,
+        default=1000,
+        help="Max worker-bee turns (default: 1000)",
     )
     cs.add_argument(
-        "--dry-run", action="store_true", help="Run worker-bee but don't push or create PR"
+        "--dry-run",
+        action="store_true",
+        help="Run worker-bee but don't push or create PR",
     )
     cs.add_argument(
         "--review",
@@ -931,27 +939,113 @@ def register_forge_type_commands(parent_subparsers):
         "--expert-dir", default=None, help="Path to local expert KB directory"
     )
     cs.add_argument(
-        "--expert-repo", default=None,
+        "--expert-repo",
+        default=None,
         help="Expert repo (owner/name) — used to auto-detect local clone",
     )
     cs.add_argument(
-        "--reason", default="Already fixed — verified by worker-bee",
+        "--reason",
+        default="Already fixed — verified by worker-bee",
         help="Reason for closing (default: already fixed)",
     )
     cs.add_argument(
-        "--close-reason", default="fixed",
+        "--close-reason",
+        default="fixed",
         choices=["fixed", "defeated", "not-a-bug"],
         help="How the belief was resolved (default: fixed)",
     )
     cs.add_argument(
-        "--dry-run", action="store_true", help="Show what would happen without acting",
+        "--dry-run",
+        action="store_true",
+        help="Show what would happen without acting",
     )
     cs.add_argument(
-        "--no-push", action="store_true", help="Skip pushing expert KB changes",
+        "--no-push",
+        action="store_true",
+        help="Skip pushing expert KB changes",
     )
     cs.add_argument(
-        "--no-retract", action="store_true",
+        "--no-retract",
+        action="store_true",
         help="Close the issue without retracting the belief",
+    )
+
+    # code design-fr
+    cs = code_sub.add_parser(
+        "design-fr",
+        help="Design a feature request: investigate and produce a design document",
+    )
+    cs.add_argument("issue", nargs="?", help="Issue number, URL, or owner/repo#N")
+    cs.add_argument(
+        "-m", "--model", default=None, help="Model for design agent (default: claude)"
+    )
+    cs.add_argument(
+        "--expert-dir", default=None, help="Path to local expert KB directory"
+    )
+    cs.add_argument(
+        "--expert-repo",
+        default=None,
+        help="Expert repo (owner/name) — used to auto-detect local clone",
+    )
+    cs.add_argument(
+        "--repo-slug",
+        default=None,
+        help="Target repo (owner/name) if not derivable from cwd",
+    )
+    cs.add_argument(
+        "--repo-dir",
+        default=None,
+        help="Path to local repo clone (auto-detected if omitted)",
+    )
+    cs.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print design document without writing",
+    )
+    cs.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="Output path for design document (default: .forge/code/designs/fr-N.md)",
+    )
+
+    # code implement-fr
+    cs = code_sub.add_parser(
+        "implement-fr",
+        help="Implement a feature request from a design document, open PR",
+    )
+    cs.add_argument("issue", nargs="?", help="Issue number, URL, or owner/repo#N")
+    cs.add_argument(
+        "-m", "--model", default=None, help="Model for worker-bee (default: claude)"
+    )
+    cs.add_argument(
+        "--expert-repo", default=None, help="Expert beliefs repo (owner/name)"
+    )
+    cs.add_argument(
+        "--design",
+        default=None,
+        help="Path to design document (default: auto-detect from expert repo)",
+    )
+    cs.add_argument(
+        "--max-turns",
+        type=int,
+        default=1000,
+        help="Max worker-bee turns (default: 1000)",
+    )
+    cs.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run worker-bee but don't push or create PR",
+    )
+    cs.add_argument(
+        "--review",
+        action="store_true",
+        help="Run review-pr after creating the PR",
+    )
+    cs.add_argument(
+        "--keep-workdir",
+        action="store_true",
+        help="Keep the temporary work directory for inspection",
     )
 
     # code triage-issue
@@ -961,32 +1055,42 @@ def register_forge_type_commands(parent_subparsers):
     )
     cs.add_argument("issue", nargs="?", help="Issue number, URL, or owner/repo#N")
     cs.add_argument(
-        "-m", "--model", default=None, help="Model for actionability classification (default: claude)"
+        "-m",
+        "--model",
+        default=None,
+        help="Model for actionability classification (default: claude)",
     )
     cs.add_argument(
         "--expert-dir", default=None, help="Path to local expert KB directory"
     )
     cs.add_argument(
-        "--expert-repo", default=None,
+        "--expert-repo",
+        default=None,
         help="Expert repo (owner/name) — used to auto-detect local clone",
     )
     cs.add_argument(
-        "--repo-slug", default=None,
+        "--repo-slug",
+        default=None,
         help="Target repo (owner/name) if not derivable from cwd",
     )
     cs.add_argument(
-        "--dry-run", action="store_true", help="Show what would happen without acting",
+        "--dry-run",
+        action="store_true",
+        help="Show what would happen without acting",
     )
     cs.add_argument(
-        "--comment", action="store_true",
+        "--comment",
+        action="store_true",
         help="Post the triage verdict as a comment on the issue",
     )
     cs.add_argument(
-        "--auto-close", action="store_true",
+        "--auto-close",
+        action="store_true",
         help="Automatically close issues with close or skip verdicts",
     )
     cs.add_argument(
-        "--repo-dir", default=None,
+        "--repo-dir",
+        default=None,
         help="Path to local repo clone (auto-detected from ~/repo-name if omitted)",
     )
 
@@ -1025,7 +1129,9 @@ def register_forge_type_commands(parent_subparsers):
         "--max-iterations", type=int, default=2, help="Max observe/review iterations"
     )
     cs.add_argument(
-        "--github-issue", default=None, help="GitHub issue URL or number to check against"
+        "--github-issue",
+        default=None,
+        help="GitHub issue URL or number to check against",
     )
 
     # code security-scan
@@ -1973,6 +2079,8 @@ def _cmd_code(args):
         cmd_fix_issue as _code_fix_issue,
         cmd_close_issue as _code_close_issue,
         cmd_triage_issue as _code_triage_issue,
+        cmd_design_fr as _code_design_fr,
+        cmd_implement_fr as _code_implement_fr,
         cmd_pr_status as _code_pr_status,
         cmd_pr_init as _code_pr_init,
         cmd_merge_pr as _code_merge_pr,
@@ -2030,6 +2138,8 @@ def _cmd_code(args):
         "fix-issue": _code_fix_issue,
         "close-issue": _code_close_issue,
         "triage-issue": _code_triage_issue,
+        "design-fr": _code_design_fr,
+        "implement-fr": _code_implement_fr,
         "pr-status": _code_pr_status,
         "pr-init": _code_pr_init,
         "merge-pr": _code_merge_pr,

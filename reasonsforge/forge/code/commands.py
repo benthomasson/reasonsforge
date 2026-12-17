@@ -8116,3 +8116,943 @@ async def _agentic_triage(
             conversation += "\nContinue investigating, or call `verdict` when you have enough evidence."
 
     return "review", f"reached max iterations ({TRIAGE_MAX_ITERATIONS})"
+
+
+# ---------------------------------------------------------------------------
+# design-fr
+# ---------------------------------------------------------------------------
+
+DESIGN_FR_MAX_ITERATIONS = 12
+
+DESIGN_FR_TOOLS = [
+    {
+        "name": "read_file",
+        "description": "Read a file from the repository. Returns the file contents.",
+        "parameters": {
+            "path": "string (file path relative to repo root)",
+        },
+    },
+    {
+        "name": "grep_repo",
+        "description": "Search for a pattern in the repository. Returns matching lines with file paths.",
+        "parameters": {
+            "pattern": "string (grep pattern)",
+            "file_glob": "string (optional file glob, e.g. '*.py')",
+        },
+    },
+    {
+        "name": "list_files",
+        "description": "List files in a directory of the repository.",
+        "parameters": {
+            "path": "string (directory path relative to repo root, default '.')",
+        },
+    },
+    {
+        "name": "show_belief",
+        "description": "Get full details for a belief in the expert knowledge base.",
+        "parameters": {
+            "belief_id": "string (the belief slug)",
+        },
+    },
+    {
+        "name": "explain_belief",
+        "description": "Explain why a belief is IN or OUT by tracing its justification chain.",
+        "parameters": {
+            "belief_id": "string (the belief slug)",
+        },
+    },
+    {
+        "name": "search_beliefs",
+        "description": "Search beliefs by keyword query. Returns matching beliefs with their truth values.",
+        "parameters": {
+            "query": "string (search terms)",
+        },
+    },
+    {
+        "name": "submit_design",
+        "description": "Submit the completed design document. This ends the design loop.",
+        "parameters": {
+            "document": "string (the full design document in markdown)",
+        },
+    },
+]
+
+
+def _build_design_fr_prompt(
+    issue_title: str,
+    issue_body: str,
+    belief_id: str | None,
+    belief_truth: str | None,
+    tool_descriptions: str,
+    conversation_history: str = "",
+) -> str:
+    belief_section = ""
+    if belief_id:
+        belief_section = f"**Belief ID:** `{belief_id}`\n"
+        if belief_truth:
+            belief_section += f"**Belief truth value:** {belief_truth}\n"
+
+    return f"""You are a software architect designing a feature for an open-source project. The project uses a Truth Maintenance System (TMS) to track beliefs about the codebase. An issue has been triaged as a feature request — it describes a valid observation that needs design work, not just a bug fix.
+
+## Available Tools
+
+You can call tools by outputting a ```tool_call``` block:
+
+```tool_call
+{{"name": "tool_name", "params": {{"key": "value"}}}}
+```
+
+You may output multiple tool_call blocks in one response.
+
+Available tools:
+{tool_descriptions}
+
+## Issue
+
+**Title:** {issue_title}
+
+**Body:**
+{issue_body[:6000]}
+
+{belief_section}
+
+## Your Task
+
+Design a solution for this feature request. Investigate the codebase and belief network to understand the current state, then produce a design document.
+
+Your design document MUST have these sections:
+
+### Problem
+What the issue observes. Ground this in the actual code — cite files and line numbers.
+
+### Design
+Proposed solution with rationale. Be specific about what files to create or modify, what functions or classes to add, and what the interface looks like. Reference existing patterns in the codebase.
+
+### Belief Impact
+Explicit list of belief changes the implementation will cause:
+- **Add:** New beliefs the implementation introduces (with proposed belief names and text)
+- **Update:** Existing beliefs whose text or justifications change
+- **Retract:** Beliefs that become false after implementation
+
+### Acceptance Criteria
+Testable conditions for the implementation — what a reviewer should check.
+
+### Questions
+Open design questions that need human input, if any. If none, write "None."
+
+## Strategy
+
+1. Read the issue carefully. Understand what it asks for.
+2. Use `grep_repo` and `read_file` to understand the current codebase architecture.
+3. Use `search_beliefs`, `show_belief`, or `explain_belief` to find related beliefs.
+4. Investigate enough to write a concrete, implementable design — not a vague wishlist.
+5. When ready, call `submit_design` with the complete markdown document.
+
+You MUST investigate the code and beliefs before submitting a design. Do NOT submit a design without first looking at the codebase.
+
+{conversation_history}
+
+Begin by investigating the issue with tools."""
+
+
+def cmd_design_fr(args):
+    """Design a feature request: investigate issue, codebase, and beliefs, then produce a design doc."""
+    import re
+
+    issue_ref = getattr(args, "issue", None)
+    model = getattr(args, "model", None) or "claude"
+    expert_dir_arg = getattr(args, "expert_dir", None)
+    expert_repo_arg = getattr(args, "expert_repo", None)
+    repo_slug_arg = getattr(args, "repo_slug", None)
+    dry_run = getattr(args, "dry_run", False)
+    output_path = getattr(args, "output", None)
+
+    if not issue_ref:
+        print(
+            "Usage: reasonsforge code design-fr <owner/repo#N or issue-number>",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+
+    repo_slug, issue_number = _parse_ref(issue_ref)
+    repo_slug = repo_slug or repo_slug_arg
+
+    if not repo_slug:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+        )
+        if origin.returncode == 0:
+            m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", origin.stdout.strip())
+            if m:
+                repo_slug = m.group(1)
+        if not repo_slug:
+            print(
+                "Error: could not determine repo slug — use owner/repo#N format",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # Fetch issue
+    print(f"Fetching issue #{issue_number} from {repo_slug}...", file=sys.stderr)
+    issue_result = subprocess.run(
+        [
+            "gh",
+            "issue",
+            "view",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--json",
+            "title,body,state,labels",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if issue_result.returncode != 0:
+        print(
+            f"Error: could not fetch issue: {issue_result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    issue_data = json.loads(issue_result.stdout)
+    issue_title = issue_data.get("title", "")
+    issue_body = issue_data.get("body", "")
+
+    print(f"Issue #{issue_number}: {issue_title[:80]}", file=sys.stderr)
+
+    # Extract belief_id from [slug] in title
+    slug_match = re.match(r"\[([^\]]+)\]", issue_title)
+    belief_id = slug_match.group(1) if slug_match else None
+
+    # Resolve expert dir and check belief
+    expert_dir = _resolve_expert_dir(expert_dir_arg, expert_repo_arg)
+    belief_truth = None
+    db_path = None
+
+    if belief_id and expert_dir:
+        db_path = os.path.join(expert_dir, "reasons.db")
+        if os.path.exists(db_path):
+            try:
+                from reasonsforge.api import show_node
+
+                node = show_node(belief_id, db_path=db_path)
+                belief_truth = node.get("truth_value")
+                print(f"Belief {belief_id}: {belief_truth}", file=sys.stderr)
+            except KeyError:
+                print(f"Belief {belief_id} not found in DB", file=sys.stderr)
+        else:
+            db_path = None
+
+    if not db_path and expert_dir:
+        candidate = os.path.join(expert_dir, "reasons.db")
+        if os.path.exists(candidate):
+            db_path = candidate
+
+    # Resolve local repo clone
+    repo_dir = getattr(args, "repo_dir", None)
+    if not repo_dir:
+        repo_name = repo_slug.split("/")[-1] if "/" in repo_slug else repo_slug
+        for candidate in [
+            os.path.join(os.path.expanduser("~"), repo_name),
+            os.path.join(os.path.expanduser("~"), "git", repo_name),
+            os.path.join(os.getcwd(), repo_name),
+        ]:
+            if os.path.isdir(os.path.join(candidate, ".git")):
+                repo_dir = candidate
+                break
+    if repo_dir:
+        print(f"Using local repo: {repo_dir}", file=sys.stderr)
+
+    # Run agentic design loop
+    design_doc = asyncio.run(
+        _agentic_design_fr(
+            issue_title=issue_title,
+            issue_body=issue_body,
+            belief_id=belief_id,
+            belief_truth=belief_truth,
+            repo_slug=repo_slug,
+            db_path=db_path,
+            model=model,
+            repo_dir=repo_dir,
+        )
+    )
+
+    if not design_doc:
+        print("Error: design loop did not produce a document", file=sys.stderr)
+        sys.exit(1)
+
+    # Add header
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    header = (
+        f"# Design: {issue_title}\n\n"
+        f"Issue: {repo_slug}#{issue_number}\n"
+        f"Date: {now.strftime('%Y-%m-%d')}\n"
+        f"Model: {model}\n"
+    )
+    if belief_id:
+        header += f"Belief: `{belief_id}` ({belief_truth or 'unknown'})\n"
+    header += "\n---\n\n"
+
+    full_doc = header + design_doc
+
+    # Write design doc
+    if output_path:
+        design_path = output_path
+    elif expert_dir:
+        designs_dir = os.path.join(expert_dir, ".forge", "code", "designs")
+        os.makedirs(designs_dir, exist_ok=True)
+        design_path = os.path.join(designs_dir, f"fr-{issue_number}.md")
+    else:
+        design_path = f"fr-{issue_number}.md"
+
+    if dry_run:
+        print(f"[dry-run] Would write design to {design_path}", file=sys.stderr)
+        print(full_doc)
+        sys.exit(0)
+
+    with open(design_path, "w") as f:
+        f.write(full_doc)
+    print(f"Design document written to {design_path}", file=sys.stderr)
+
+    # Label the issue
+    _ensure_label_exists(repo_slug, "design-fr")
+    subprocess.run(
+        [
+            "gh",
+            "issue",
+            "edit",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--add-label",
+            "design-fr",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    # Output the path for pipeline use
+    print(json.dumps({"design_path": design_path, "issue": issue_number}))
+
+
+async def _agentic_design_fr(
+    *,
+    issue_title: str,
+    issue_body: str,
+    belief_id: str | None,
+    belief_truth: str | None,
+    repo_slug: str,
+    db_path: str | None,
+    model: str = "claude",
+    repo_dir: str | None = None,
+) -> str | None:
+    """Run an agentic design loop. Returns the design document markdown."""
+    from reasonsforge.llm import invoke_model
+
+    async def invoke(prompt, model, timeout=300):
+        return await asyncio.get_event_loop().run_in_executor(
+            None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
+
+    tool_desc = "\n".join(
+        f"- **{t['name']}**: {t['description']}\n"
+        f"  Parameters: {json.dumps(t['parameters'])}"
+        for t in DESIGN_FR_TOOLS
+    )
+
+    conversation = ""
+    has_investigated = False
+
+    for iteration in range(1, DESIGN_FR_MAX_ITERATIONS + 1):
+        prompt = _build_design_fr_prompt(
+            issue_title,
+            issue_body,
+            belief_id,
+            belief_truth,
+            tool_desc,
+            conversation,
+        )
+
+        print(
+            f"  Design iteration {iteration}/{DESIGN_FR_MAX_ITERATIONS}...",
+            file=sys.stderr,
+        )
+        response = ""
+        for _attempt in range(3):
+            response = await invoke(prompt, model, timeout=300)
+            if "[REFUSAL:" in response:
+                print(f"    (model refused: {response.strip()})", file=sys.stderr)
+                response = ""
+                continue
+            if response.strip():
+                break
+            print("    (empty response, retrying...)", file=sys.stderr)
+
+        tool_calls = []
+        for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
+            try:
+                call = json.loads(match.group(1))
+                if "name" in call:
+                    tool_calls.append(call)
+            except json.JSONDecodeError:
+                continue
+
+        # Check for submit_design call
+        for call in tool_calls:
+            if call.get("name") == "submit_design":
+                if not has_investigated:
+                    break
+                doc = call.get("params", {}).get("document", "")
+                if doc.strip():
+                    return doc.strip()
+
+        # Process investigation tools
+        non_submit_calls = [c for c in tool_calls if c.get("name") != "submit_design"]
+
+        if not tool_calls and not non_submit_calls:
+            if response.strip():
+                conversation += f"\n\n## Iteration {iteration}\n\n"
+                conversation += f"### Your response:\n{response}\n\n"
+                if not has_investigated:
+                    conversation += (
+                        "You MUST investigate the code and beliefs before submitting a design. "
+                        "Use `grep_repo`, `read_file`, `search_beliefs`, etc.\n"
+                    )
+                else:
+                    conversation += (
+                        "You did not use any tools. Either investigate further or "
+                        "call `submit_design` with your completed design document.\n"
+                    )
+                continue
+            return None
+
+        if not non_submit_calls and not has_investigated:
+            conversation += f"\n\n## Iteration {iteration}\n\n"
+            conversation += f"### Your response:\n{response}\n\n"
+            conversation += (
+                "You called `submit_design` without investigating the code first. "
+                "You MUST use `grep_repo`, `read_file`, `search_beliefs`, etc. "
+                "to understand the codebase before designing.\n"
+            )
+            print(
+                "    (design without investigation, forcing tool use...)",
+                file=sys.stderr,
+            )
+            continue
+
+        # Execute investigation tools
+        tool_results = []
+        for call in non_submit_calls:
+            name = call.get("name", "")
+            params = call.get("params", {})
+            print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
+            result = _execute_triage_tool(
+                name, params, repo_slug, db_path, repo_dir=repo_dir
+            )
+            if result is not None:
+                if len(result) > 8000:
+                    result = result[:8000] + "\n... (truncated)"
+                tool_results.append({"name": name, "params": params, "result": result})
+                has_investigated = True
+
+        had_premature_submit = any(c.get("name") == "submit_design" for c in tool_calls)
+
+        conversation += f"\n\n## Iteration {iteration}\n\n"
+        conversation += f"### Your response:\n{response}\n\n"
+        conversation += "### Tool results:\n"
+        for tr in tool_results:
+            conversation += (
+                f"\n**{tr['name']}({json.dumps(tr['params'])}):**\n"
+                f"```\n{tr['result']}\n```\n"
+            )
+        if had_premature_submit:
+            conversation += (
+                "\nYour earlier submit_design was ignored because it was submitted "
+                "before you saw the tool results above. Review the evidence and "
+                "call `submit_design` with your completed design document.\n"
+            )
+
+        remaining = DESIGN_FR_MAX_ITERATIONS - iteration
+        if remaining <= 2:
+            conversation += (
+                f"\n**You have {remaining} iteration(s) remaining.** You MUST call "
+                f"`submit_design` now with your best design based on what you've found."
+            )
+        elif remaining <= 4:
+            conversation += (
+                f"\n{remaining} iterations remaining. If you have enough evidence, "
+                f"call `submit_design`. Do not keep searching without a clear reason."
+            )
+        else:
+            conversation += (
+                "\nContinue investigating, or call `submit_design` when you have enough evidence "
+                "for a complete design."
+            )
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# implement-fr
+# ---------------------------------------------------------------------------
+
+
+def cmd_implement_fr(args):
+    """Implement a feature request using a design document produced by design-fr."""
+    import re
+    import tempfile
+
+    issue_ref = getattr(args, "issue", None)
+    model = getattr(args, "model", None) or "claude"
+    expert_repo = getattr(args, "expert_repo", None)
+    design_path = getattr(args, "design", None)
+    max_turns = getattr(args, "max_turns", 1000)
+    dry_run = getattr(args, "dry_run", False)
+    auto_review = getattr(args, "review", False)
+    keep_workdir = getattr(args, "keep_workdir", False)
+
+    if not issue_ref:
+        print(
+            "Usage: reasonsforge code implement-fr <owner/repo#N or issue-number>",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from .review.commands import _parse_ref
+    from .pr_state import init_pr_state, save_pr_state
+
+    db_dir = _get_db_dir(args)
+    repo_slug, issue_number = _parse_ref(issue_ref)
+
+    if not repo_slug:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+        )
+        if origin.returncode == 0:
+            m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", origin.stdout.strip())
+            if m:
+                repo_slug = m.group(1)
+        if not repo_slug:
+            print(
+                "Error: could not determine repo slug — use owner/repo#N format",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # Locate design document
+    if not design_path:
+        expert_dir = _resolve_expert_dir(None, expert_repo)
+        if expert_dir:
+            candidate = os.path.join(
+                expert_dir, ".forge", "code", "designs", f"fr-{issue_number}.md"
+            )
+            if os.path.exists(candidate):
+                design_path = candidate
+        if not design_path:
+            local_candidate = os.path.join(
+                ".forge", "code", "designs", f"fr-{issue_number}.md"
+            )
+            if os.path.exists(local_candidate):
+                design_path = local_candidate
+        if not design_path:
+            print(
+                f"Error: no design document found for issue #{issue_number}. "
+                f"Run 'reasonsforge code design-fr' first, or pass --design <path>.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    print(f"Using design document: {design_path}", file=sys.stderr)
+    with open(design_path) as f:
+        design_doc = f.read()
+
+    # Fetch issue metadata
+    print(f"Fetching issue #{issue_number} from {repo_slug}...", file=sys.stderr)
+    issue_result = subprocess.run(
+        [
+            "gh",
+            "issue",
+            "view",
+            str(issue_number),
+            "--repo",
+            repo_slug,
+            "--json",
+            "title,body,labels",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if issue_result.returncode != 0:
+        print(
+            f"Error: could not fetch issue: {issue_result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    issue_data = json.loads(issue_result.stdout)
+    issue_title = issue_data.get("title", "")
+    issue_body = issue_data.get("body", "")
+
+    if not issue_body:
+        print("Error: issue has no body", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Issue: {issue_title[:80]}", file=sys.stderr)
+
+    # Derive branch name
+    slug_match = re.match(r"\[([^\]]+)\]", issue_title)
+    if slug_match:
+        branch_slug = slug_match.group(1)
+    else:
+        branch_slug = re.sub(r"[^a-z0-9]+", "-", issue_title.lower()).strip("-")[:60]
+    branch_name = f"fr/{branch_slug}"
+
+    # Clone repo and create branch
+    work_dir = tempfile.mkdtemp(prefix="implement-fr-")
+    repo_dir = os.path.join(work_dir, "repo")
+
+    print(f"Cloning {repo_slug}...", file=sys.stderr)
+    clone_result = subprocess.run(
+        ["gh", "repo", "clone", repo_slug, repo_dir],
+        capture_output=True,
+        text=True,
+    )
+    if clone_result.returncode != 0:
+        print(f"Error: clone failed: {clone_result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+
+    default_branch_result = subprocess.run(
+        [
+            "gh",
+            "repo",
+            "view",
+            repo_slug,
+            "--json",
+            "defaultBranchRef",
+            "--jq",
+            ".defaultBranchRef.name",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    base_branch = default_branch_result.stdout.strip() or "main"
+
+    subprocess.run(
+        ["git", "checkout", "-b", branch_name],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    print(f"Created branch {branch_name}", file=sys.stderr)
+
+    # Set up expert DB if available
+    db_path = None
+    if expert_repo:
+        expert_dir = os.path.join(work_dir, "expert")
+        print(f"Cloning expert repo {expert_repo}...", file=sys.stderr)
+        expert_clone = subprocess.run(
+            ["gh", "repo", "clone", expert_repo, expert_dir],
+            capture_output=True,
+            text=True,
+        )
+        if expert_clone.returncode == 0:
+            if os.path.exists(os.path.join(expert_dir, "reasons.db")):
+                db_path = os.path.join(expert_dir, "reasons.db")
+            elif os.path.exists(os.path.join(expert_dir, "network.json")):
+                db_path = os.path.join(work_dir, "beliefs.db")
+                subprocess.run(
+                    [
+                        "reasonsforge",
+                        "--db",
+                        db_path,
+                        "import-json",
+                        os.path.join(expert_dir, "network.json"),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+            if db_path:
+                print(f"Expert beliefs available at {db_path}", file=sys.stderr)
+
+    # Install test dependencies
+    pyproject_path = os.path.join(repo_dir, "pyproject.toml")
+    if os.path.exists(pyproject_path):
+        print("Installing test dependencies...", file=sys.stderr)
+        install_result = subprocess.run(
+            ["pip", "install", "-e", ".[test]", "--quiet"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
+        if install_result.returncode == 0:
+            print("Test dependencies installed", file=sys.stderr)
+        else:
+            subprocess.run(
+                ["pip", "install", "pytest", "--quiet"],
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+            )
+            print("pytest installed (no [test] extra found)", file=sys.stderr)
+
+    # Build task with design document as spec
+    task = f"""\
+Implement feature request #{issue_number} on {repo_slug}.
+
+## Issue
+
+{issue_title}
+
+{issue_body}
+
+## Design Document
+
+The following design document was produced by an architect who investigated
+the codebase and belief network. Use it as your implementation spec.
+
+{design_doc}
+
+## Instructions
+
+Implement the feature as described in the design document above:
+1. Follow the design's proposed approach — do not redesign from scratch
+2. Create or modify the files identified in the design
+3. Add test coverage for the new functionality
+4. Follow existing code patterns and conventions in the repo
+
+Do NOT deviate from the design without good reason.
+Do NOT change files that are not related to the feature.
+"""
+
+    print("Running worker-bee edit...", file=sys.stderr)
+    edit_cmd = [
+        "worker-bee",
+        "edit",
+        task,
+        "--model",
+        model,
+        "--max-turns",
+        str(max_turns),
+        "--ctx-limit-pct",
+        "0",
+    ]
+    if db_path:
+        edit_cmd.extend(["--db", db_path])
+    if dry_run:
+        edit_cmd.append("--dry-run")
+
+    edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
+    if edit_result.returncode != 0:
+        print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
+
+    # Check for changes
+    status_result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    changed_files = status_result.stdout.strip()
+
+    if not changed_files:
+        print("No changes were made.", file=sys.stderr)
+        if not dry_run:
+            comment = (
+                "worker-bee examined this feature request and made no code changes.\n\n"
+                "The feature may require manual implementation or the design "
+                "may need revision.\n\n"
+                "---\n"
+                "*Automated by `reasonsforge code implement-fr`*"
+            )
+            subprocess.run(
+                [
+                    "gh",
+                    "issue",
+                    "comment",
+                    str(issue_number),
+                    "--repo",
+                    repo_slug,
+                    "--body",
+                    comment,
+                ],
+                capture_output=True,
+                text=True,
+            )
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    print(f"Changes:\n{changed_files}", file=sys.stderr)
+
+    if dry_run:
+        print("[dry-run] Would commit, push, and create PR", file=sys.stderr)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    # Commit — stage files worker-bee edited
+    manifest_path = os.path.join(repo_dir, ".worker-bee", "edited-files.json")
+    if os.path.exists(manifest_path):
+        with open(manifest_path) as mf:
+            edited = json.loads(mf.read())
+        rel_files = []
+        for fpath in edited:
+            if fpath.startswith(repo_dir):
+                rel = os.path.relpath(fpath, repo_dir)
+            else:
+                rel = fpath
+            if os.path.exists(os.path.join(repo_dir, rel)):
+                rel_files.append(rel)
+        if rel_files:
+            subprocess.run(["git", "add", "--"] + rel_files, cwd=repo_dir)
+        print(f"Staged {len(rel_files)} edited file(s)", file=sys.stderr)
+    else:
+        subprocess.run(["git", "add", "-u"], cwd=repo_dir)
+        subprocess.run(
+            [
+                "git",
+                "add",
+                "--",
+                ".",
+                ":!pytest-of-*",
+                ":!*.lock",
+                ":!.brain.db*",
+                ":!.worker-bee/",
+            ],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
+    commit_msg = f"Implement #{issue_number}: {issue_title[:60]}"
+    subprocess.run(
+        ["git", "commit", "-m", commit_msg],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+
+    sha_result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    commit_sha = sha_result.stdout.strip()[:12]
+
+    # Push
+    print(f"Pushing {commit_sha} to {branch_name}...", file=sys.stderr)
+    push_result = subprocess.run(
+        ["git", "push", "-u", "origin", branch_name],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    if push_result.returncode != 0:
+        print(f"Error: push failed: {push_result.stderr.strip()}", file=sys.stderr)
+        print(f"Changes are in {repo_dir} — push manually", file=sys.stderr)
+        sys.exit(1)
+
+    # Create PR
+    pr_title = f"Implement #{issue_number}: {issue_title[:60]}"
+    pr_body = (
+        f"Implements #{issue_number}\n\n"
+        f"Based on design document: `{os.path.basename(design_path)}`\n\n"
+        f"{issue_body[:500]}"
+    )
+
+    print("Creating PR...", file=sys.stderr)
+    pr_create_result = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            repo_slug,
+            "--head",
+            branch_name,
+            "--base",
+            base_branch,
+            "--title",
+            pr_title,
+            "--body",
+            pr_body,
+        ],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    if pr_create_result.returncode != 0:
+        print(f"Error creating PR: {pr_create_result.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+
+    pr_url = pr_create_result.stdout.strip()
+    print(f"Created PR: {pr_url}", file=sys.stderr)
+
+    pr_number_match = re.search(r"/pull/(\d+)", pr_url)
+    if not pr_number_match:
+        print("Warning: could not extract PR number from URL", file=sys.stderr)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
+    pr_number = int(pr_number_match.group(1))
+
+    # Initialize PR state
+    state = init_pr_state(
+        pr_number=pr_number,
+        repo=repo_slug,
+        branch=branch_name,
+        base=base_branch,
+        title=pr_title,
+        belief_id=branch_slug if slug_match else None,
+        issue_url=f"https://github.com/{repo_slug}/issues/{issue_number}",
+        expert_repo=expert_repo,
+    )
+    save_pr_state(state, base_dir=db_dir)
+    print(f"State file created for PR #{pr_number}", file=sys.stderr)
+
+    # Clean up
+    if keep_workdir:
+        print(f"Work directory kept: {work_dir}", file=sys.stderr)
+    else:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+    # Optionally run review
+    if auto_review:
+        print("\nRunning review...", file=sys.stderr)
+        review_cmd = [
+            "reasonsforge",
+            "code",
+            "review-pr",
+            f"{repo_slug}#{pr_number}",
+        ]
+        if expert_repo:
+            review_cmd.extend(["--expert-repo", expert_repo])
+        review_cmd.extend(["-m", model])
+        review_cmd.extend(
+            [
+                "--github-issue",
+                f"https://github.com/{repo_slug}/issues/{issue_number}",
+            ]
+        )
+        subprocess.run(review_cmd)
+
+    print(
+        f"\nImplementation complete: issue #{issue_number} → PR #{pr_number} ({pr_url})",
+        file=sys.stderr,
+    )
