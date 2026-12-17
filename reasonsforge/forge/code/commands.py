@@ -7181,6 +7181,7 @@ TRIAGE_FIX = 0
 TRIAGE_CLOSE = 10
 TRIAGE_SKIP = 20
 TRIAGE_REVIEW = 30
+TRIAGE_FR = 40
 
 
 def cmd_triage_issue(args):
@@ -7363,7 +7364,7 @@ def cmd_triage_issue(args):
         )
     )
 
-    valid_verdicts = {"fix", "close", "skip", "review"}
+    valid_verdicts = {"fix", "close", "skip", "review", "fr"}
     if verdict not in valid_verdicts:
         print(
             f"  Unknown verdict '{verdict}', defaulting to 'review'",
@@ -7388,6 +7389,7 @@ def cmd_triage_issue(args):
         "close": TRIAGE_CLOSE,
         "skip": TRIAGE_SKIP,
         "review": TRIAGE_REVIEW,
+        "fr": TRIAGE_FR,
     }
     sys.exit(exit_codes.get(verdict, TRIAGE_REVIEW))
 
@@ -7403,6 +7405,7 @@ _VERDICT_LABELS = {
     "close": "Close",
     "skip": "Skip",
     "review": "Needs Review",
+    "fr": "Feature Request",
 }
 
 
@@ -7444,6 +7447,7 @@ _TRIAGE_LABEL_MAP = {
     "close": "triage-close",
     "skip": "triage-skip",
     "review": "triage-review",
+    "fr": "triage-fr",
 }
 
 _TRIAGE_LABEL_COLORS = {
@@ -7451,6 +7455,7 @@ _TRIAGE_LABEL_COLORS = {
     "triage-close": "5319E7",
     "triage-skip": "D93F0B",
     "triage-review": "FBCA04",
+    "triage-fr": "0075CA",
 }
 
 
@@ -7665,7 +7670,7 @@ TRIAGE_TOOLS = [
         "name": "verdict",
         "description": "Declare your final triage verdict. This ends the triage.",
         "parameters": {
-            "verdict": "string (one of: fix, close, skip, review)",
+            "verdict": "string (one of: fix, close, skip, review, fr)",
             "reason": "string (one sentence explaining why)",
         },
     },
@@ -7720,6 +7725,7 @@ Investigate this issue and return a verdict:
 - **fix** — The issue describes a real, code-fixable problem that still exists. Proceed to fix-issue.
 - **close** — The problem described no longer exists (already fixed in the code) or the belief has been retracted.
 - **skip** — The issue is philosophical, architectural, or meta-level. It cannot be resolved by a pull request.
+- **fr** — The issue is a valid observation but it is a feature request or design-level improvement, not a bug fix. It needs product decisions or design work rather than a code fix. The belief is correct — do NOT retract it.
 - **review** — You're unsure. Flag for human review.
 
 ## Strategy
@@ -7997,7 +8003,7 @@ async def _agentic_triage(
 
         if not tool_calls:
             verdict_match = re.search(
-                r'"verdict"\s*:\s*"(fix|close|skip|review)"', response
+                r'"verdict"\s*:\s*"(fix|close|skip|review|fr)"', response
             )
             if verdict_match and has_investigated:
                 v = verdict_match.group(1)
