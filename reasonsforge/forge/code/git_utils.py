@@ -49,12 +49,12 @@ def get_diff(
             base = "origin/main" if check.returncode == 0 else "main"
         cmd = ["git", "diff", context_arg, f"{base}...{ref}"]
 
-    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    result = subprocess.run(cmd, capture_output=True, cwd=cwd)
 
     if result.returncode != 0:
-        raise RuntimeError(f"Git diff failed: {result.stderr}")
+        raise RuntimeError(f"Git diff failed: {result.stderr.decode(errors='replace')}")
 
-    return result.stdout
+    return result.stdout.decode(errors="replace")
 
 
 def get_diff_since(
@@ -106,12 +106,11 @@ def get_diff_since(
     diff_result = subprocess.run(
         ["git", "diff", context_arg, f"{base}..HEAD"],
         capture_output=True,
-        text=True,
         cwd=cwd,
     )
     if diff_result.returncode != 0:
-        raise RuntimeError(f"Git diff failed: {diff_result.stderr}")
-    diff = diff_result.stdout
+        raise RuntimeError(f"Git diff failed: {diff_result.stderr.decode(errors='replace')}")
+    diff = diff_result.stdout.decode(errors="replace")
 
     # Get commit log
     log_result = subprocess.run(
@@ -197,11 +196,10 @@ def get_diff_since_commit(
     diff_result = subprocess.run(
         ["git", "diff", context_arg, f"{base_sha}..HEAD"],
         capture_output=True,
-        text=True,
         cwd=cwd,
     )
     if diff_result.returncode != 0:
-        raise RuntimeError(f"Git diff failed: {diff_result.stderr}")
+        raise RuntimeError(f"Git diff failed: {diff_result.stderr.decode(errors='replace')}")
 
     log_result = subprocess.run(
         ["git", "log", "--oneline", f"{base_sha}..HEAD"],
@@ -211,7 +209,7 @@ def get_diff_since_commit(
     )
     log = log_result.stdout if log_result.returncode == 0 else ""
 
-    return diff_result.stdout, log
+    return diff_result.stdout.decode(errors="replace"), log
 
 
 def commits_since_checkpoint(
