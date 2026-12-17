@@ -382,7 +382,7 @@ class TestRepairSmuggledBeliefs:
 
         with (
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
-            patch("reasonsforge.llm.subprocess.run", side_effect=[extract_resp]),
+            patch("reasonsforge.llm.subprocess.run", side_effect=[extract_resp] * 3),
         ):
             repairs = repair_smuggled_beliefs(
                 review_results,

@@ -604,7 +604,7 @@ class TestResearchBeliefs:
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
             patch(
                 "reasonsforge.llm.subprocess.run",
-                side_effect=[triage_resp, extract_resp],
+                side_effect=[triage_resp, extract_resp, extract_resp, extract_resp],
             ),
         ):
             results = repair_beliefs(
@@ -705,7 +705,7 @@ class TestApiResearch:
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
             patch(
                 "reasonsforge.llm.subprocess.run",
-                side_effect=[triage_resp, extract_resp],
+                side_effect=[triage_resp, extract_resp, extract_resp, extract_resp],
             ),
         ):
             result = api.research(
