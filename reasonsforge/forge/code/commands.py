@@ -5899,17 +5899,31 @@ Do NOT change files that are not related to the findings.
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
-    # Commit — stage tracked changes and new source files, skip artifacts
-    subprocess.run(["git", "add", "-u"], cwd=repo_dir)
-    subprocess.run(
-        [
-            "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
-            ":!.brain.db*", ":!.worker-bee/",
-        ],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-    )
+    # Commit — only stage files worker-bee actually edited
+    manifest_path = os.path.join(repo_dir, ".worker-bee", "edited-files.json")
+    if os.path.exists(manifest_path):
+        with open(manifest_path) as mf:
+            edited = json.loads(mf.read())
+        rel_files = []
+        for fpath in edited:
+            if fpath.startswith(repo_dir):
+                rel_files.append(os.path.relpath(fpath, repo_dir))
+            else:
+                rel_files.append(fpath)
+        if rel_files:
+            subprocess.run(["git", "add", "--"] + rel_files, cwd=repo_dir)
+        print(f"Staged {len(rel_files)} edited file(s)", file=sys.stderr)
+    else:
+        subprocess.run(["git", "add", "-u"], cwd=repo_dir)
+        subprocess.run(
+            [
+                "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
+                ":!.brain.db*", ":!.worker-bee/",
+            ],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
     commit_msg = f"Address review findings for PR #{pr_number}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
@@ -6250,17 +6264,32 @@ Do NOT change files that are not related to the issue.
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
-    # Commit — stage tracked changes and new source files, skip artifacts
-    subprocess.run(["git", "add", "-u"], cwd=repo_dir)
-    subprocess.run(
-        [
-            "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
-            ":!.brain.db*", ":!.worker-bee/",
-        ],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-    )
+    # Commit — only stage files worker-bee actually edited
+    manifest_path = os.path.join(repo_dir, ".worker-bee", "edited-files.json")
+    if os.path.exists(manifest_path):
+        with open(manifest_path) as mf:
+            edited = json.loads(mf.read())
+        rel_files = []
+        for fpath in edited:
+            if fpath.startswith(repo_dir):
+                rel_files.append(os.path.relpath(fpath, repo_dir))
+            else:
+                rel_files.append(fpath)
+        if rel_files:
+            subprocess.run(["git", "add", "--"] + rel_files, cwd=repo_dir)
+        print(f"Staged {len(rel_files)} edited file(s)", file=sys.stderr)
+    else:
+        # Fallback: stage tracked changes, exclude artifacts
+        subprocess.run(["git", "add", "-u"], cwd=repo_dir)
+        subprocess.run(
+            [
+                "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
+                ":!.brain.db*", ":!.worker-bee/",
+            ],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
     commit_msg = f"Fix #{issue_number}: {issue_title[:60]}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
