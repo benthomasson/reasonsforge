@@ -7481,6 +7481,12 @@ def _ensure_label_exists(repo_slug: str, label_name: str) -> None:
         return
 
     color = _TRIAGE_LABEL_COLORS.get(label_name, "CCCCCC")
+    if label_name.startswith("triage-"):
+        description = f"Triage verdict: {label_name}"
+    elif label_name == "design-fr":
+        description = "Feature request — design document produced"
+    else:
+        description = label_name
     result = subprocess.run(
         [
             "gh",
@@ -7492,7 +7498,7 @@ def _ensure_label_exists(repo_slug: str, label_name: str) -> None:
             "--color",
             color,
             "--description",
-            f"Triage verdict: {label_name}",
+            description,
         ],
         capture_output=True,
         text=True,
@@ -8513,6 +8519,10 @@ async def _agentic_design_fr(
                 doc = call.get("params", {}).get("document", "")
                 if doc.strip():
                     return doc.strip()
+                print(
+                    "    (submit_design called with empty document, ignoring...)",
+                    file=sys.stderr,
+                )
 
         # Process investigation tools
         non_submit_calls = [c for c in tool_calls if c.get("name") != "submit_design"]
