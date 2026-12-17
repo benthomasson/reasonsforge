@@ -949,6 +949,10 @@ def register_forge_type_commands(parent_subparsers):
     cs.add_argument(
         "--no-push", action="store_true", help="Skip pushing expert KB changes",
     )
+    cs.add_argument(
+        "--no-retract", action="store_true",
+        help="Close the issue without retracting the belief",
+    )
 
     # code triage-issue
     cs = code_sub.add_parser(

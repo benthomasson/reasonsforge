@@ -6726,6 +6726,7 @@ def cmd_close_issue(args):
     expert_repo_arg = getattr(args, "expert_repo", None)
     dry_run = getattr(args, "dry_run", False)
     no_push = getattr(args, "no_push", False)
+    no_retract = getattr(args, "no_retract", False)
     reason = getattr(args, "reason", "Already fixed — verified by worker-bee")
     close_reason = getattr(args, "close_reason", "fixed")
 
@@ -6793,7 +6794,7 @@ def cmd_close_issue(args):
 
     # ── Step 2: Retract belief if we have one and an expert dir ──
 
-    if belief_id:
+    if belief_id and not no_retract:
         expert_dir = None
         if expert_dir_arg:
             if os.path.isdir(expert_dir_arg):
@@ -6853,6 +6854,9 @@ def cmd_close_issue(args):
                 "Use --expert-dir or --expert-repo to specify it.",
                 file=sys.stderr,
             )
+
+    if belief_id and no_retract:
+        print(f"Skipping retraction of {belief_id} (--no-retract)", file=sys.stderr)
 
     # ── Step 3: Close the issue ──
 
