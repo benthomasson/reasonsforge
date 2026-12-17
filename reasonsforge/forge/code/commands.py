@@ -5899,8 +5899,17 @@ Do NOT change files that are not related to the findings.
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
-    # Commit
-    subprocess.run(["git", "add", "-A"], cwd=repo_dir)
+    # Commit — stage tracked changes and new source files, skip artifacts
+    subprocess.run(["git", "add", "-u"], cwd=repo_dir)
+    subprocess.run(
+        [
+            "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
+            ":!.brain.db*", ":!.worker-bee/",
+        ],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
     commit_msg = f"Address review findings for PR #{pr_number}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
@@ -6241,8 +6250,17 @@ Do NOT change files that are not related to the issue.
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
-    # Commit
-    subprocess.run(["git", "add", "-A"], cwd=repo_dir)
+    # Commit — stage tracked changes and new source files, skip artifacts
+    subprocess.run(["git", "add", "-u"], cwd=repo_dir)
+    subprocess.run(
+        [
+            "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
+            ":!.brain.db*", ":!.worker-bee/",
+        ],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
     commit_msg = f"Fix #{issue_number}: {issue_title[:60]}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
