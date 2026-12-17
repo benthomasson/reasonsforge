@@ -7456,6 +7456,7 @@ _TRIAGE_LABEL_COLORS = {
     "triage-skip": "D93F0B",
     "triage-review": "FBCA04",
     "triage-fr": "0075CA",
+    "design-fr": "1D76DB",
 }
 
 
@@ -8516,7 +8517,7 @@ async def _agentic_design_fr(
         # Process investigation tools
         non_submit_calls = [c for c in tool_calls if c.get("name") != "submit_design"]
 
-        if not tool_calls and not non_submit_calls:
+        if not tool_calls:
             if response.strip():
                 conversation += f"\n\n## Iteration {iteration}\n\n"
                 conversation += f"### Your response:\n{response}\n\n"
@@ -8703,8 +8704,7 @@ def cmd_implement_fr(args):
     issue_body = issue_data.get("body", "")
 
     if not issue_body:
-        print("Error: issue has no body", file=sys.stderr)
-        sys.exit(1)
+        issue_body = "(No issue body — see design document)"
 
     print(f"Issue: {issue_title[:80]}", file=sys.stderr)
 
