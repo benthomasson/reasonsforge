@@ -113,6 +113,10 @@ def _get_project_dir(args) -> str:
     return os.path.join(os.path.dirname(db_path), PROJECT_DIR)
 
 
+def _get_db_dir(args) -> str:
+    return os.path.dirname(os.path.abspath(_get_db_path(args)))
+
+
 def _get_lang(args, repo_path=None):
     if not hasattr(args, "_cached_lang"):
         args._cached_lang = detect_language(repo_path or _get_repo(args))
@@ -5515,7 +5519,9 @@ def cmd_review_pr(args):
         update_ci,
     )
 
-    pr_state = load_pr_state(pr_number) or init_pr_state(
+    db_dir = _get_db_dir(args)
+
+    pr_state = load_pr_state(pr_number, base_dir=db_dir) or init_pr_state(
         pr_number=pr_number,
         repo=repo_slug,
         branch=pr_head,
@@ -5527,8 +5533,10 @@ def cmd_review_pr(args):
 
     ci_all_pass = ci_result.returncode == 0
     update_ci(pr_state, "pass" if ci_all_pass else "fail")
-    save_pr_state(pr_state)
-    print(f"State saved to .forge/code/prs/pr-{pr_number}.json", file=sys.stderr)
+    save_pr_state(pr_state, base_dir=db_dir)
+    print(
+        f"State saved to {db_dir}/.forge/code/prs/pr-{pr_number}.json", file=sys.stderr
+    )
 
     # ── Step 3: Import beliefs from expert repo ──
 
@@ -5628,7 +5636,7 @@ def cmd_review_pr(args):
 
     # Record review in state
     _add_review(pr_state, verdict=verdict, model=models[0])
-    save_pr_state(pr_state)
+    save_pr_state(pr_state, base_dir=db_dir)
     print(f"\nReview complete: {verdict}", file=sys.stderr)
 
     # Clean up
@@ -5661,7 +5669,8 @@ def cmd_fix_pr(args):
     )
 
     repo_slug, pr_number = _parse_ref(pr_ref)
-    state = load_pr_state(pr_number)
+    db_dir = _get_db_dir(args)
+    state = load_pr_state(pr_number, base_dir=db_dir)
 
     if state:
         repo_slug = repo_slug or state["repo"]
@@ -5919,8 +5928,14 @@ Do NOT change files that are not related to the findings.
         subprocess.run(["git", "add", "-u"], cwd=repo_dir)
         subprocess.run(
             [
-                "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
-                ":!.brain.db*", ":!.worker-bee/",
+                "git",
+                "add",
+                "--",
+                ".",
+                ":!pytest-of-*",
+                ":!*.lock",
+                ":!.brain.db*",
+                ":!.worker-bee/",
             ],
             cwd=repo_dir,
             capture_output=True,
@@ -5963,7 +5978,7 @@ Do NOT change files that are not related to the findings.
     if state:
         review_index = len(state["reviews"]) - 1 if state["reviews"] else None
         add_fix(state, commit=commit_sha, summary=commit_msg, review_index=review_index)
-        save_pr_state(state)
+        save_pr_state(state, base_dir=db_dir)
         print(f"State updated: {len(state['fixes'])} fix(es) recorded", file=sys.stderr)
 
     # Clean up
@@ -6013,6 +6028,7 @@ def cmd_fix_issue(args):
     from .review.commands import _parse_ref
     from .pr_state import init_pr_state, save_pr_state
 
+    db_dir = _get_db_dir(args)
     repo_slug, issue_number = _parse_ref(issue_ref)
 
     # ── Step 1: Fetch issue metadata ──
@@ -6287,8 +6303,14 @@ Do NOT change files that are not related to the issue.
         subprocess.run(["git", "add", "-u"], cwd=repo_dir)
         subprocess.run(
             [
-                "git", "add", "--", ".", ":!pytest-of-*", ":!*.lock",
-                ":!.brain.db*", ":!.worker-bee/",
+                "git",
+                "add",
+                "--",
+                ".",
+                ":!pytest-of-*",
+                ":!*.lock",
+                ":!.brain.db*",
+                ":!.worker-bee/",
             ],
             cwd=repo_dir,
             capture_output=True,
@@ -6379,7 +6401,7 @@ Do NOT change files that are not related to the issue.
         issue_url=f"https://github.com/{repo_slug}/issues/{issue_number}",
         expert_repo=expert_repo,
     )
-    save_pr_state(state)
+    save_pr_state(state, base_dir=db_dir)
     print(f"State file created for PR #{pr_number}", file=sys.stderr)
 
     # Clean up
@@ -6421,12 +6443,13 @@ def cmd_pr_status(args):
 
     pr_ref = getattr(args, "pr", None)
     fmt = getattr(args, "format", "text")
+    db_dir = _get_db_dir(args)
 
     if pr_ref:
         from .review.commands import _parse_ref
 
         _, pr_number = _parse_ref(pr_ref)
-        state = load_pr_state(pr_number)
+        state = load_pr_state(pr_number, base_dir=db_dir)
         if not state:
             print(f"No state file for PR #{pr_number}", file=sys.stderr)
             sys.exit(1)
@@ -6435,7 +6458,7 @@ def cmd_pr_status(args):
         else:
             print(format_pr_status(state))
     else:
-        states = list_pr_states()
+        states = list_pr_states(base_dir=db_dir)
         if not states:
             print("No tracked PRs", file=sys.stderr)
             sys.exit(0)
@@ -6462,9 +6485,10 @@ def cmd_pr_init(args):
     from .review.commands import _parse_ref
     from .pr_state import init_pr_state, load_pr_state, save_pr_state
 
+    db_dir = _get_db_dir(args)
     repo_slug, pr_number = _parse_ref(pr_ref)
 
-    existing = load_pr_state(pr_number)
+    existing = load_pr_state(pr_number, base_dir=db_dir)
     if existing:
         print(f"State file already exists for PR #{pr_number}", file=sys.stderr)
         sys.exit(1)
@@ -6518,7 +6542,7 @@ def cmd_pr_init(args):
         expert_repo=expert_repo,
     )
 
-    path = save_pr_state(state)
+    path = save_pr_state(state, base_dir=db_dir)
     print(f"Created {path}", file=sys.stderr)
 
 
@@ -6543,8 +6567,9 @@ def cmd_merge_pr(args):
         update_bookkeeping,
     )
 
+    db_dir = _get_db_dir(args)
     repo_slug, pr_number = _parse_ref(pr_ref)
-    state = load_pr_state(pr_number)
+    state = load_pr_state(pr_number, base_dir=db_dir)
     if not state:
         print(
             f"No state file for PR #{pr_number}. Run 'code pr-init' first.",
@@ -6609,7 +6634,7 @@ def cmd_merge_pr(args):
 
     if not dry_run:
         mark_merged(state, commit=merge_commit, method=merge_method)
-        save_pr_state(state)
+        save_pr_state(state, base_dir=db_dir)
 
     # Step 2: Expert KB bookkeeping (if belief_id is set)
     belief_id = state.get("belief_id")
@@ -6688,7 +6713,7 @@ def cmd_merge_pr(args):
         print("No belief_id — skipping KB bookkeeping", file=sys.stderr)
 
     if not dry_run:
-        save_pr_state(state)
+        save_pr_state(state, base_dir=db_dir)
     print(f"PR #{pr_number} merge complete", file=sys.stderr)
 
 
@@ -7738,16 +7763,29 @@ def _execute_triage_tool(
                     return f"Error reading file: {e}"
             else:
                 result = subprocess.run(
-                    ["gh", "api", f"/repos/{repo_slug}/contents/{path}", "--jq", ".content"],
-                    capture_output=True, text=True,
+                    [
+                        "gh",
+                        "api",
+                        f"/repos/{repo_slug}/contents/{path}",
+                        "--jq",
+                        ".content",
+                    ],
+                    capture_output=True,
+                    text=True,
                 )
                 if result.returncode != 0:
                     return f"Error: file not found or could not read: {path}"
                 import base64
+
                 try:
-                    content = base64.b64decode(result.stdout.strip()).decode("utf-8", errors="replace")
+                    content = base64.b64decode(result.stdout.strip()).decode(
+                        "utf-8", errors="replace"
+                    )
                     if len(content) > 10000:
-                        content = content[:10000] + f"\n... (truncated, {len(content)} chars total)"
+                        content = (
+                            content[:10000]
+                            + f"\n... (truncated, {len(content)} chars total)"
+                        )
                     return content
                 except Exception as e:
                     return f"Error decoding file: {e}"
@@ -7756,19 +7794,33 @@ def _execute_triage_tool(
             pattern = params.get("pattern", "")
             file_glob = params.get("file_glob", "")
             if repo_dir:
-                grep_args = ["grep", "-rn", "--include", file_glob if file_glob else "*.py", "-E", pattern, "."]
+                grep_args = [
+                    "grep",
+                    "-rn",
+                    "--include",
+                    file_glob if file_glob else "*.py",
+                    "-E",
+                    pattern,
+                    ".",
+                ]
                 result = subprocess.run(
-                    grep_args, capture_output=True, text=True, cwd=repo_dir,
+                    grep_args,
+                    capture_output=True,
+                    text=True,
+                    cwd=repo_dir,
                 )
                 output = result.stdout.strip()
                 if not output:
                     return f"No matches for: {pattern}"
                 lines = output.split("\n")
                 if len(lines) > 30:
-                    output = "\n".join(lines[:30]) + f"\n... ({len(lines)} total matches)"
+                    output = (
+                        "\n".join(lines[:30]) + f"\n... ({len(lines)} total matches)"
+                    )
                 return output
             else:
                 from urllib.parse import quote
+
                 terms = [t.strip() for t in pattern.split("|") if t.strip()]
                 if not terms:
                     return f"No matches for: {pattern}"
@@ -7782,13 +7834,22 @@ def _execute_triage_tool(
                         else:
                             query += f" path:{file_glob}"
                     result = subprocess.run(
-                        ["gh", "api", f"/search/code?q={quote(query)}&per_page=5",
-                         "-H", "Accept: application/vnd.github.text-match+json",
-                         "--jq", r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"'],
-                        capture_output=True, text=True,
+                        [
+                            "gh",
+                            "api",
+                            f"/search/code?q={quote(query)}&per_page=5",
+                            "-H",
+                            "Accept: application/vnd.github.text-match+json",
+                            "--jq",
+                            r'.items[] | "\(.path):\(.text_matches[0].fragment // "")"',
+                        ],
+                        capture_output=True,
+                        text=True,
                     )
                     if result.returncode == 0 and result.stdout.strip():
-                        all_output.append(f"# matches for '{term}':\n{result.stdout.strip()}")
+                        all_output.append(
+                            f"# matches for '{term}':\n{result.stdout.strip()}"
+                        )
                 if not all_output:
                     return f"No matches for: {pattern}"
                 return "\n\n".join(all_output)
@@ -7796,7 +7857,9 @@ def _execute_triage_tool(
         elif name == "list_files":
             path = params.get("path", ".")
             if repo_dir:
-                target = os.path.join(repo_dir, path) if path and path != "." else repo_dir
+                target = (
+                    os.path.join(repo_dir, path) if path and path != "." else repo_dir
+                )
                 if not os.path.isdir(target):
                     return f"Error: could not list directory: {path}"
                 entries = []
@@ -7811,9 +7874,15 @@ def _execute_triage_tool(
                 if path == ".":
                     path = ""
                 result = subprocess.run(
-                    ["gh", "api", f"/repos/{repo_slug}/contents/{path}",
-                     "--jq", r'.[] | "\(.type)\t\(.name)"'],
-                    capture_output=True, text=True,
+                    [
+                        "gh",
+                        "api",
+                        f"/repos/{repo_slug}/contents/{path}",
+                        "--jq",
+                        r'.[] | "\(.type)\t\(.name)"',
+                    ],
+                    capture_output=True,
+                    text=True,
                 )
                 if result.returncode != 0:
                     return f"Error: could not list directory: {path}"
@@ -7989,7 +8058,9 @@ async def _agentic_triage(
             name = call.get("name", "")
             params = call.get("params", {})
             print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
-            result = _execute_triage_tool(name, params, repo_slug, db_path, repo_dir=repo_dir)
+            result = _execute_triage_tool(
+                name, params, repo_slug, db_path, repo_dir=repo_dir
+            )
             if result is not None:
                 if len(result) > 8000:
                     result = result[:8000] + "\n... (truncated)"
