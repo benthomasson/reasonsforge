@@ -5907,9 +5907,11 @@ Do NOT change files that are not related to the findings.
         rel_files = []
         for fpath in edited:
             if fpath.startswith(repo_dir):
-                rel_files.append(os.path.relpath(fpath, repo_dir))
+                rel = os.path.relpath(fpath, repo_dir)
             else:
-                rel_files.append(fpath)
+                rel = fpath
+            if os.path.exists(os.path.join(repo_dir, rel)):
+                rel_files.append(rel)
         if rel_files:
             subprocess.run(["git", "add", "--"] + rel_files, cwd=repo_dir)
         print(f"Staged {len(rel_files)} edited file(s)", file=sys.stderr)
@@ -6272,9 +6274,11 @@ Do NOT change files that are not related to the issue.
         rel_files = []
         for fpath in edited:
             if fpath.startswith(repo_dir):
-                rel_files.append(os.path.relpath(fpath, repo_dir))
+                rel = os.path.relpath(fpath, repo_dir)
             else:
-                rel_files.append(fpath)
+                rel = fpath
+            if os.path.exists(os.path.join(repo_dir, rel)):
+                rel_files.append(rel)
         if rel_files:
             subprocess.run(["git", "add", "--"] + rel_files, cwd=repo_dir)
         print(f"Staged {len(rel_files)} edited file(s)", file=sys.stderr)
