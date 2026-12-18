@@ -197,12 +197,75 @@ class TestImportApi:
         assert result["nodes_imported"] == 2
 
     @patch("reasonsforge.mind_service.urlopen")
-    def test_missing_config_raises(self, mock_urlopen, monkeypatch):
+    def test_missing_config_reports_error(self, mock_urlopen, monkeypatch):
         monkeypatch.delenv("MIND_SERVICE_URL", raising=False)
         monkeypatch.delenv("MIND_AGENT_ID", raising=False)
         monkeypatch.delenv("MIND_API_KEY", raising=False)
-        with pytest.raises(RuntimeError, match="Missing required config"):
-            api.import_api()
+        result = api.import_api()
+        assert result["nodes_imported"] == 0
+        assert result["nogoods_imported"] == 0
+        assert len(result["errors"]) == 1
+        assert "Missing required config" in result["errors"][0]
+
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_fetch_error_reports_error(self, mock_urlopen, tmp_path):
+        from urllib.error import HTTPError
+
+        mock_urlopen.side_effect = HTTPError(
+            "url", 500, "Server Error", {}, BytesIO(b"")
+        )
+        db = str(tmp_path / "test.db")
+        result = api.import_api(
+            url="http://localhost", agent_id="a", api_key="k", db_path=db
+        )
+        assert result["nodes_imported"] == 0
+        assert result["nogoods_imported"] == 0
+        assert result["errors"]
+
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_fetch_401_reports_error(self, mock_urlopen, tmp_path):
+        from urllib.error import HTTPError
+
+        mock_urlopen.side_effect = HTTPError(
+            "url", 401, "Unauthorized", {}, BytesIO(b"")
+        )
+        db = str(tmp_path / "test.db")
+        result = api.import_api(
+            url="http://localhost", agent_id="a", api_key="k", db_path=db
+        )
+        assert result["nodes_imported"] == 0
+        assert "Authentication failed" in result["errors"][0]
+
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_invalid_payload_reports_error(self, mock_urlopen, tmp_path):
+        payload = {
+            "meta": {"schema_version": "1.0", "project_name": "bad"},
+            "nodes": {
+                "a": {"text": "Node A", "truth_value": "MAYBE"},
+            },
+            "nogoods": [],
+        }
+        mock_urlopen.return_value = _mock_response(payload)
+        db = str(tmp_path / "test.db")
+        result = api.import_api(
+            url="http://localhost", agent_id="a", api_key="k", init=True, db_path=db
+        )
+        assert result["nodes_imported"] == 0
+        assert result["nogoods_imported"] == 0
+        assert result["errors"]
+
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_import_json_failure_reports_error(self, mock_urlopen, tmp_path):
+        mock_urlopen.return_value = _mock_response(SAMPLE_EXPORT)
+        db = str(tmp_path / "test.db")
+        with patch("reasonsforge.api.import_json") as mock_import:
+            mock_import.side_effect = ValueError("bad import data")
+            result = api.import_api(
+                url="http://localhost", agent_id="a", api_key="k", db_path=db
+            )
+        assert result["nodes_imported"] == 0
+        assert result["nogoods_imported"] == 0
+        assert "bad import data" in result["errors"][0]
 
 
 class TestExportApi:

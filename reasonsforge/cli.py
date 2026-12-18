@@ -1095,6 +1095,11 @@ def cmd_import_api(args):
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
+    if result.get("errors"):
+        for err in result["errors"]:
+            print(f"Error: {err}", file=sys.stderr)
+        sys.exit(1)
+
     print(f"Imported {result['nodes_imported']} nodes")
     if result["nogoods_imported"]:
         print(f"Imported {result['nogoods_imported']} nogoods")

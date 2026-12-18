@@ -2973,29 +2973,39 @@ def import_api(
     """Import beliefs from agentic-mind-service.
 
     Downloads the full network via GET /export and imports it locally.
+    Failures (bad config, unreachable service, DB init errors, invalid
+    payload) are reported in the result instead of raising.
 
-    Returns: {"nodes_imported": int, "nogoods_imported": int}
+    Returns: {"nodes_imported": int, "nogoods_imported": int, "errors": [str]}
     """
     import tempfile
 
     from .mind_service import _resolve_config, fetch_export
 
-    resolved_url, resolved_agent_id, resolved_api_key = _resolve_config(
-        url, agent_id, api_key
-    )
-    json_str = fetch_export(resolved_url, resolved_agent_id, resolved_api_key)
-
-    db_exists = Path(db_path).exists()
-    if not db_exists and (init or not pg_conninfo):
-        data = json.loads(json_str)
-        project_name = data.get("meta", {}).get("project_name", "")
-        init_db(
-            db_path=db_path,
-            force=False,
-            project_name=project_name,
-            pg_conninfo=pg_conninfo,
-            project_id=project_id,
+    try:
+        resolved_url, resolved_agent_id, resolved_api_key = _resolve_config(
+            url, agent_id, api_key
         )
+        json_str = fetch_export(resolved_url, resolved_agent_id, resolved_api_key)
+    except Exception as exc:
+        logger.warning("import_api fetch failed: %s", exc)
+        return {"nodes_imported": 0, "nogoods_imported": 0, "errors": [str(exc)]}
+
+    try:
+        db_exists = Path(db_path).exists()
+        if not db_exists and (init or not pg_conninfo):
+            data = json.loads(json_str)
+            project_name = data.get("meta", {}).get("project_name", "")
+            init_db(
+                db_path=db_path,
+                force=False,
+                project_name=project_name,
+                pg_conninfo=pg_conninfo,
+                project_id=project_id,
+            )
+    except Exception as exc:
+        logger.warning("import_api DB init failed: %s", exc)
+        return {"nodes_imported": 0, "nogoods_imported": 0, "errors": [str(exc)]}
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
         f.write(json_str)
@@ -3005,6 +3015,9 @@ def import_api(
         return import_json(
             temp_path, db_path=db_path, pg_conninfo=pg_conninfo, project_id=project_id
         )
+    except Exception as exc:
+        logger.warning("import_api import failed: %s", exc)
+        return {"nodes_imported": 0, "nogoods_imported": 0, "errors": [str(exc)]}
     finally:
         Path(temp_path).unlink()
 
