@@ -5156,7 +5156,8 @@ def cmd_rebase(args):
         fork_url = f"https://github.com/{fork_owner}/{fork_name}.git"
     print(f"PR #{pr_number}: {fork_owner}/{fork_name}:{head_branch} -> {base_branch}")
 
-    if not can_modify:
+    is_same_repo = fork_url == origin_url
+    if not can_modify and not is_same_repo:
         print(
             f"Cannot rebase: maintainerCanModify is false on PR #{pr_number}.\n"
             "Ask the contributor to enable 'Allow edits from maintainers'."
