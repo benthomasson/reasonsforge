@@ -201,9 +201,13 @@ def parse_review_response(response):
             results.append(
                 {
                     "id": item["id"],
-                    "valid": item.get("valid", True),
-                    "sufficient": item.get("sufficient", True),
-                    "necessary": item.get("necessary", True),
+                    # Verdict fields default to False: an omitted verdict is
+                    # not evidence of a passing review, so the result is
+                    # surfaced as invalid/insufficient/unnecessary rather
+                    # than silently passing.
+                    "valid": item.get("valid", False),
+                    "sufficient": item.get("sufficient", False),
+                    "necessary": item.get("necessary", False),
                     "unnecessary_antecedents": item.get("unnecessary_antecedents", []),
                     "comment": item.get("comment", ""),
                     "scope_findings": item.get("scope_findings", []),

@@ -199,16 +199,26 @@ class TestParseReviewResponse:
         results = parse_review_response(response)
         assert results == []
 
-    def test_missing_fields_get_defaults(self):
+    def test_missing_verdict_fields_fail_closed(self):
         response = json.dumps([{"id": "derived-ab"}])
         results = parse_review_response(response)
         assert len(results) == 1
-        assert results[0]["valid"] is True
-        assert results[0]["sufficient"] is True
-        assert results[0]["necessary"] is True
+        assert results[0]["valid"] is False
+        assert results[0]["sufficient"] is False
+        assert results[0]["necessary"] is False
         assert results[0]["unnecessary_antecedents"] == []
         assert results[0]["comment"] == ""
         assert results[0]["defeat_reason_type"] == ""
+
+    def test_partial_verdict_fields_fail_closed_only_when_missing(self):
+        response = json.dumps(
+            [{"id": "derived-ab", "valid": True, "necessary": False}]
+        )
+        results = parse_review_response(response)
+        assert len(results) == 1
+        assert results[0]["valid"] is True
+        assert results[0]["sufficient"] is False
+        assert results[0]["necessary"] is False
 
     def test_defeat_reason_type_parsed(self):
         response = json.dumps(
