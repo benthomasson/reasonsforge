@@ -15,7 +15,6 @@ import re
 import sys
 
 from reasonsforge import api
-from reasonsforge.tool_call_result import tools_to_openai_schema
 
 TOOLS = [
     {
@@ -316,9 +315,9 @@ def _build_prompt(
     collected_summary: str,
     conversation_history: str = "",
 ) -> str:
-    return f"""You are a code review assistant. Your task is to search a beliefs database to find beliefs that are SPECIFICALLY RELEVANT to the changes in this PR diff.
-
-## Available Tools
+    tools_section = ""
+    if tool_descriptions:
+        tools_section = f"""## Available Tools
 
 You can call tools by outputting a ```tool_call``` block:
 
@@ -331,7 +330,11 @@ You may output multiple tool_call blocks in one response.
 Available tools:
 {tool_descriptions}
 
-## How refs work
+"""
+
+    return f"""You are a code review assistant. Your task is to search a beliefs database to find beliefs that are SPECIFICALLY RELEVANT to the changes in this PR diff.
+
+{tools_section}## How refs work
 
 Search results are numbered with a short prefix like `[3:storage-save]`. Use these refs to select, show, or explain beliefs. For example, to select belief #3: `{{"name": "select_belief", "params": {{"ref": "3:storage-save", "rationale": "..."}}}}`.
 
@@ -412,7 +415,7 @@ async def agentic_beliefs_search(
     from reasonsforge.llm import invoke_model, invoke_model_with_tools
 
     use_native = model.startswith("openai:")
-    native_tools = tools_to_openai_schema(TOOLS) if use_native else None
+    native_tools = TOOLS if use_native else None
 
     async def invoke(prompt, model, timeout=300):
         return await asyncio.get_event_loop().run_in_executor(

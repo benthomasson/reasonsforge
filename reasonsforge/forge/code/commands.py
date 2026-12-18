@@ -17,8 +17,6 @@ import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from reasonsforge.tool_call_result import tools_to_openai_schema
-
 from . import PROJECT_DIR
 from .git_utils import (
     commits_since_checkpoint,
@@ -7740,9 +7738,9 @@ def _build_triage_prompt(
         if belief_truth:
             belief_section += f"**Belief truth value:** {belief_truth}\n"
 
-    return f"""You are a software maintenance assistant triaging GitHub issues for an open-source project. The project maintainers have filed these issues from an automated code analysis tool and need help deciding which ones to work on. This is authorized maintenance on the project's own codebase — your role is to verify whether each reported issue still exists and whether it is actionable.
-
-## Available Tools
+    tools_section = ""
+    if tool_descriptions:
+        tools_section = f"""## Available Tools
 
 You can call tools by outputting a ```tool_call``` block:
 
@@ -7755,7 +7753,11 @@ You may output multiple tool_call blocks in one response.
 Available tools:
 {tool_descriptions}
 
-## Issue
+"""
+
+    return f"""You are a software maintenance assistant triaging GitHub issues for an open-source project. The project maintainers have filed these issues from an automated code analysis tool and need help deciding which ones to work on. This is authorized maintenance on the project's own codebase — your role is to verify whether each reported issue still exists and whether it is actionable.
+
+{tools_section}## Issue
 
 **Title:** {issue_title}
 
@@ -7999,7 +8001,7 @@ async def _agentic_triage(
     from reasonsforge.llm import invoke_model, invoke_model_with_tools
 
     use_native = model.startswith("openai:")
-    native_tools = tools_to_openai_schema(TRIAGE_TOOLS) if use_native else None
+    native_tools = TRIAGE_TOOLS if use_native else None
 
     async def invoke(prompt, model, timeout=300):
         return await asyncio.get_event_loop().run_in_executor(
@@ -8261,9 +8263,9 @@ def _build_design_fr_prompt(
         if belief_truth:
             belief_section += f"**Belief truth value:** {belief_truth}\n"
 
-    return f"""You are a software architect designing a feature for an open-source project. The project uses a Truth Maintenance System (TMS) to track beliefs about the codebase. An issue has been triaged as a feature request — it describes a valid observation that needs design work, not just a bug fix.
-
-## Available Tools
+    tools_section = ""
+    if tool_descriptions:
+        tools_section = f"""## Available Tools
 
 You can call tools by outputting a ```tool_call``` block:
 
@@ -8276,7 +8278,11 @@ You may output multiple tool_call blocks in one response.
 Available tools:
 {tool_descriptions}
 
-## Issue
+"""
+
+    return f"""You are a software architect designing a feature for an open-source project. The project uses a Truth Maintenance System (TMS) to track beliefs about the codebase. An issue has been triaged as a feature request — it describes a valid observation that needs design work, not just a bug fix.
+
+{tools_section}## Issue
 
 **Title:** {issue_title}
 
@@ -8526,7 +8532,7 @@ async def _agentic_design_fr(
     from reasonsforge.llm import invoke_model, invoke_model_with_tools
 
     use_native = model.startswith("openai:")
-    native_tools = tools_to_openai_schema(DESIGN_FR_TOOLS) if use_native else None
+    native_tools = DESIGN_FR_TOOLS if use_native else None
 
     async def invoke(prompt, model, timeout=300):
         return await asyncio.get_event_loop().run_in_executor(
