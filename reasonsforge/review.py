@@ -198,6 +198,13 @@ def parse_review_response(response):
         for item in items:
             if not isinstance(item, dict) or "id" not in item:
                 continue
+            defeat_reason_type = item.get("defeat_reason_type", "")
+            if not isinstance(defeat_reason_type, str):
+                defeat_reason_type = ""
+            else:
+                defeat_reason_type = defeat_reason_type.strip().lower()
+                if defeat_reason_type not in DEFEAT_REASON_TYPES:
+                    defeat_reason_type = ""
             results.append(
                 {
                     "id": item["id"],
@@ -208,7 +215,7 @@ def parse_review_response(response):
                     "comment": item.get("comment", ""),
                     "scope_findings": item.get("scope_findings", []),
                     "missing_property": item.get("missing_property", ""),
-                    "defeat_reason_type": item.get("defeat_reason_type", ""),
+                    "defeat_reason_type": defeat_reason_type,
                 }
             )
         if results:
