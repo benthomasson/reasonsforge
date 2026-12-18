@@ -186,10 +186,9 @@ def _run_review_beliefs(
             )
     except KeyboardInterrupt:
         print("\n  Ending review early", file=sys.stderr)
+        errors.append("review-beliefs: interrupted")
         if report:
-            report.complete_step(
-                "ended early", duration_seconds=round(time.monotonic() - t0, 2)
-            )
+            report.fail_step("interrupted — ended early")
     except Exception as e:
         errors.append(f"review-beliefs: {e}")
         print(f"WARN: review-beliefs failed: {e}, continuing...", file=sys.stderr)
