@@ -238,6 +238,15 @@ uv run --extra test pytest tests/ -v
 
 1,732 tests covering propagation, retraction cascades, restoration, multiple justifications, diamond dependencies, nogoods, dependency-directed backtracking, non-monotonic justifications, dialectical argumentation, Merkle integrity, SQLite round-trips, import/export, and more.
 
-## References
+## Forge Command-Boundary Contract
+
+Domain forges (`code`, `project`, `product`, `meta`, ...) share the core pipeline
+stages in `reasonsforge/forge/pipeline.py` and invoke them through one shared
+command-boundary contract in `reasonsforge/forge/boundary.py`:
+`resolve_db_path` (`--db` > `--output` > `reasons.db`), `resolve_domain_dir`
+(`.forge/<domain>` next to the DB), `load_config`/`save_config`, `create_entry`
+(one entry-naming rule for all forges), `run_step`, and `dispatch_command`.
+Domain `commands.py` modules delegate to these helpers rather than forking them,
+so behavior cannot diverge at the command boundary.## References
 
 Doyle, J. (1979). A Truth Maintenance System. *Artificial Intelligence*, 12(3), 231–272.

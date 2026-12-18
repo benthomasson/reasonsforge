@@ -175,3 +175,27 @@ These paths are resolved relative to the database location (`--db` / `--output`)
 - Each forge has its own `_get_project_dir(args)` that derives paths from the database location
 - Reports use unique timestamped filenames to prevent git conflicts
 - Generated `.gitignore` includes `reasons.db`, `rag_fts.db`, `logs/`, `.DS_Store`
+- Domain forges share the core pipeline stages (`forge/pipeline.py`) and invoke
+  them through one shared command-boundary contract (`forge/boundary.py`) — see below
+
+## Command-Boundary Contract
+
+Domain forges (`code`, `project`, `product`, `meta`, ...) share the core pipeline
+stages in `reasonsforge/forge/pipeline.py` (derive, review, repair, deduplicate,
+convergence loop). The command surfaces that invoke those stages live in each
+domain's `commands.py`, and every one of them must resolve its inputs through the
+single contract in `reasonsforge/forge/boundary.py`:
+
+| Helper | Contract |
+|--------|----------|
+| `resolve_db_path(args)` | DB path precedence: `args.db` > `args.output` > `reasons.db` |
+| `resolve_domain_dir(args, dir_name)` | Per-forge state dir (`.forge/<domain>`) next to the DB, cwd fallback |
+| `load_config(dir_name)` / `save_config(config, dir_name)` | `<dir>/config.json` read/write |
+| `create_entry(topic, title, content, model)` | `summaries/YYYY/MM/DD/<topic>.md`, `-N` suffix on collision |
+| `run_step(name, func, args, errors)` | Run one pipeline step, record failures, keep going |
+| `dispatch_command(args, attr, dispatch, default)` | Subcommand dispatch with a default fallback |
+
+A domain `commands.py` module must not re-implement these — it delegates. This
+keeps the forked command surfaces behaviorally identical at the boundary where
+they meet the shared stages, so a flag like `--db` means the same thing for every
+forge. `tests/test_forge_boundary.py` pins the contract across domains.

@@ -45,18 +45,9 @@ def _write_step_cost_report(args, pipeline: str, step_key: str):
 
 def _run_step(name, func, args, errors):
     """Run a pipeline step, catching failures without stopping."""
-    print(f"\n=== {name} ===\n", file=sys.stderr)
-    try:
-        func(args)
-    except SystemExit as e:
-        if e.code and e.code != 0:
-            errors.append(f"{name} exited with code {e.code}")
-            print(
-                f"WARN: {name} failed (exit {e.code}), continuing...", file=sys.stderr
-            )
-    except Exception as e:
-        errors.append(f"{name}: {e}")
-        print(f"WARN: {name} failed: {e}, continuing...", file=sys.stderr)
+    from ..boundary import run_step
+
+    run_step(name, func, args, errors)
 
 
 def cmd_analyze(args):

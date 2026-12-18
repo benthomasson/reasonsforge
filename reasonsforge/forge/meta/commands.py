@@ -30,22 +30,24 @@ REASONS_DB = "reasons.db"
 
 # ---------------------------------------------------------------------------
 # Helpers
+#
+# These delegate to the shared command-boundary contract in ..boundary so the
+# forked domain command surfaces cannot drift apart.
 # ---------------------------------------------------------------------------
 
 
 def _load_config() -> dict | None:
     """Load .forge/meta/config.json if it exists."""
-    config_path = Path.cwd() / META_DIR / "config.json"
-    if config_path.is_file():
-        return json.loads(config_path.read_text())
-    return None
+    from ..boundary import load_config
+
+    return load_config(META_DIR)
 
 
 def _save_config(config: dict) -> None:
     """Save config to .forge/meta/config.json."""
-    config_dir = Path.cwd() / META_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.json").write_text(json.dumps(config, indent=2))
+    from ..boundary import save_config
+
+    save_config(config, META_DIR)
 
 
 def _require_config() -> dict:
@@ -58,6 +60,13 @@ def _require_config() -> dict:
     return config
 
 
+def _get_db_path(args=None) -> str:
+    """Resolve the reasons DB path: top-level --db > subcommand --output > default."""
+    from ..boundary import resolve_db_path
+
+    return resolve_db_path(args)
+
+
 def _get_meta_dir() -> str:
     """Return the absolute path to the meta forge directory."""
     return str(Path.cwd() / META_DIR)
@@ -65,23 +74,9 @@ def _get_meta_dir() -> str:
 
 def _create_entry(topic: str, title: str, content: str, model: str = "") -> Path | None:
     """Write an entry file directly to summaries/YYYY/MM/DD/."""
-    from ..utils import unique_path
+    from ..boundary import create_entry
 
-    today = date.today()
-    summary_dir = (
-        Path("summaries") / str(today.year) / f"{today.month:02d}" / f"{today.day:02d}"
-    )
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%H%M")
-    entry_name = f"{topic}-{timestamp}"
-    entry_path = unique_path(summary_dir / f"{entry_name}.md")
-    parts = []
-    if model:
-        parts.append(f'---\nmodel: "{model}"\ndate: {today.isoformat()}\n---\n\n')
-    parts.append(f"# {title}\n\n{content}\n")
-    entry_path.write_text("".join(parts))
-    print(f"Entry: {entry_path}", file=sys.stderr)
-    return entry_path
+    return create_entry(topic, title, content, model=model)
 
 
 def _load_network(db_path: str = REASONS_DB) -> dict:
@@ -388,10 +383,12 @@ def cmd_init(args) -> None:
     # Init reasons.db
     from reasonsforge.api import init_db, add_repo
 
-    if not Path(REASONS_DB).exists():
-        init_db(db_path=REASONS_DB)
+    db_path = _get_db_path(args)
+
+    if not Path(db_path).exists():
+        init_db(db_path=db_path)
         for name, path in experts.items():
-            add_repo(name, path, db_path=REASONS_DB)
+            add_repo(name, path, db_path=db_path)
 
     print("Initialized meta forge knowledge base")
     print(f"  Domain: {domain}")
@@ -400,7 +397,7 @@ def cmd_init(args) -> None:
     else:
         print("  Experts: none (add via .forge/meta/config.json)")
     print(f"  Config: {META_DIR}/config.json")
-    print(f"  Database: {REASONS_DB}")
+    print(f"  Database: {db_path}")
     print()
     print("Next: reasonsforge meta import")
 
@@ -416,6 +413,7 @@ def cmd_import_beliefs(args) -> None:
     experts = config.get("experts", {})
     only_in = getattr(args, "only_in", False)
     target_expert = getattr(args, "expert", None)
+    db_path = _get_db_path(args)
 
     if target_expert:
         if target_expert not in experts:
@@ -442,7 +440,7 @@ def cmd_import_beliefs(args) -> None:
                 agent_name=name,
                 beliefs_file=beliefs_path,
                 only_in=only_in,
-                db_path=REASONS_DB,
+                db_path=db_path,
             )
             added = result.get("beliefs_added", 0)
             updated = result.get("beliefs_updated", 0)
@@ -458,7 +456,7 @@ def cmd_import_beliefs(args) -> None:
     if total_imported > 0:
         print()
         print("Exporting combined network...", file=sys.stderr)
-        _export_files(REASONS_DB)
+        _export_files(db_path)
         print("  -> beliefs.md", file=sys.stderr)
         print("  -> network.json", file=sys.stderr)
 
@@ -497,7 +495,7 @@ def cmd_derive(args) -> None:
     model = getattr(args, "model", "claude") or "claude"
     timeout = getattr(args, "timeout", 300) or 300
 
-    db_path = REASONS_DB
+    db_path = _get_db_path(args)
 
     # Load network
     network = _load_network(db_path)
@@ -616,7 +614,7 @@ def cmd_ask(args) -> None:
     model = getattr(args, "model", "claude") or "claude"
     timeout = getattr(args, "timeout", 300) or 300
 
-    db_path = REASONS_DB
+    db_path = _get_db_path(args)
     if not Path(db_path).exists():
         print(
             "Error: reasons.db not found. Run: reasonsforge meta import",
@@ -706,7 +704,7 @@ def cmd_contradictions(args) -> None:
     model = getattr(args, "model", "claude") or "claude"
     timeout = getattr(args, "timeout", 300) or 300
 
-    db_path = REASONS_DB
+    db_path = _get_db_path(args)
     network = _load_network(db_path)
     nodes = network.get("nodes", {})
     beliefs_by_agent = _group_beliefs_by_agent(nodes)
@@ -781,7 +779,7 @@ def cmd_summary(args) -> None:
     model = getattr(args, "model", "claude") or "claude"
     timeout = getattr(args, "timeout", 300) or 300
 
-    db_path = REASONS_DB
+    db_path = _get_db_path(args)
 
     # Get compact summary
     from reasonsforge.api import compact
@@ -870,9 +868,10 @@ def cmd_status(args) -> None:
     print()
 
     # Network stats
-    if Path(REASONS_DB).exists():
+    db_path = _get_db_path(args)
+    if Path(db_path).exists():
         try:
-            network = _load_network(REASONS_DB)
+            network = _load_network(db_path)
             nodes = network.get("nodes", {})
             nogoods = network.get("nogoods", [])
 
@@ -951,7 +950,7 @@ def cmd_update(args) -> None:
     model = getattr(args, "model", "claude") or "claude"
     timeout = getattr(args, "timeout", 300) or 300
 
-    db_path = REASONS_DB
+    db_path = _get_db_path(args)
     results: dict[str, int | str] = {}
 
     from ..caffeinate import hold as _caffeinate
