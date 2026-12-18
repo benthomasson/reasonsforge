@@ -2,7 +2,10 @@
 
 Feeds each derived belief and its full justification chain back to an
 LLM to evaluate whether the derivation is semantically sound, not just
-structurally valid.
+structurally valid. Each antecedent and outlist node is annotated with
+its current truth value so the reviewer also consults blocker/gate
+state: a justification only supports a belief while its antecedents are
+IN and its outlist nodes are OUT.
 """
 
 import json
@@ -24,13 +27,21 @@ For each belief, evaluate three axes:
 1. **Valid**: Does this conclusion logically follow from its antecedents?
    The antecedent texts are provided. Does the claim represent a sound
    inference, or is it a plausible-sounding leap?
+   You must also consult the gate (outlist) state reported for each
+   antecedent and outlist node. An antecedent that is currently OUT
+   cannot support the conclusion, and an outlist node that is currently
+   IN is an active blocker: a justification whose gate is violated is
+   NOT valid support for the belief.
 
 2. **Sufficient**: Are the listed antecedents enough to support this
    conclusion, or does the derivation require additional unstated
-   assumptions?
+   assumptions? Take the gate state into account: a justification only
+   counts as support while every one of its outlist nodes is OUT.
 
 3. **Necessary**: Are all antecedents load-bearing? Could any be removed
-   without weakening the conclusion?
+   without weakening the conclusion? Also report outlist nodes that are
+   load-bearing gates: an outlist node whose IN/OUT state determines
+   whether the belief holds is necessary to the justification.
 
 Return ONLY a JSON array. For each belief, one object:
 
@@ -54,6 +65,10 @@ Rules:
 - Return one object per belief reviewed, in the same order as presented.
 - A belief may have multiple justifications (alternative support paths).
   It is valid if ANY justification is sound. Evaluate each independently.
+- A justification is sound only if its gate is satisfied: every antecedent
+  must be IN and every outlist node must be OUT. If an antecedent is OUT
+  or an outlist node is IN (an active blocker), that justification does
+  not support the belief.
 - "unnecessary_antecedents" should be empty [] if all are necessary.
 - "comment" should be a single sentence explaining the most important finding.
 - Be rigorous: a conclusion that sounds reasonable but doesn't follow
@@ -136,14 +151,91 @@ def classify_defeat_reason(defeater_text, defeated_text, model, timeout):
     return ""
 
 
+def _format_node_state(node, outlist_member=False):
+    """Summarize a referenced node's current blocker/gate state.
+
+    Returns a short parenthesized state for the LLM: whether the node is
+    currently IN, OUT, or unknown. For outlist members the state is
+    phrased in terms of gate satisfaction, since an IN outlist node is an
+    active blocker that defeats the justification.
+    """
+    if not node:
+        return "(state: unknown)"
+    truth_value = node.get("truth_value", "")
+    if truth_value == "IN":
+        if outlist_member:
+            return "(currently IN — ACTIVE BLOCKER: gate NOT satisfied)"
+        return "(currently IN)"
+    if truth_value == "OUT":
+        if outlist_member:
+            return "(currently OUT — gate satisfied)"
+        return "(currently OUT)"
+    return f"(state: {truth_value or 'unknown'})"
+
+
+def gate_state(justification, nodes):
+    """Evaluate whether a justification's gate is currently satisfied.
+
+    A justification supports its belief only while every antecedent is IN
+    and every outlist node is OUT. An IN outlist node is an active
+    blocker; an OUT antecedent cannot support the conclusion.
+
+    Returns: {"satisfied": bool, "active_blockers": [ids],
+              "antecedents_not_in": [ids]}
+    """
+    antecedents = justification.get("antecedents", []) if justification else []
+    outlist = justification.get("outlist", []) if justification else []
+    active_blockers = [
+        out_id
+        for out_id in outlist
+        if nodes.get(out_id, {}).get("truth_value") == "IN"
+    ]
+    antecedents_not_in = [
+        ant_id
+        for ant_id in antecedents
+        if nodes.get(ant_id, {}).get("truth_value") != "IN"
+    ]
+    return {
+        "satisfied": not active_blockers and not antecedents_not_in,
+        "active_blockers": active_blockers,
+        "antecedents_not_in": antecedents_not_in,
+    }
+
+
+def _format_gate_state(justification, nodes):
+    """Format one justification's gate satisfaction for the review prompt."""
+    state = gate_state(justification, nodes)
+    if state["satisfied"]:
+        return "Gate state: satisfied (all antecedents IN, all outlist nodes OUT)"
+    reasons = []
+    if state["active_blockers"]:
+        reasons.append(
+            "active blockers (IN outlist nodes): "
+            + ", ".join(state["active_blockers"])
+        )
+    if state["antecedents_not_in"]:
+        reasons.append(
+            "antecedents not IN: " + ", ".join(state["antecedents_not_in"])
+        )
+    return "Gate state: NOT satisfied — " + "; ".join(reasons)
+
+
 def format_belief_for_review(node_id, nodes):
-    """Format one derived belief with antecedent texts for LLM review."""
+    """Format one derived belief with antecedent texts for LLM review.
+
+    Antecedent and outlist entries are annotated with each referenced
+    node's current truth value, and each justification reports its gate
+    state, so the reviewer consults blocker/gate state: an antecedent
+    that is OUT cannot support the conclusion, and an outlist node that
+    is IN is an active blocker that defeats the justification.
+    """
     node = nodes.get(node_id)
     if not node:
         return ""
 
     lines = [f"### {node_id}"]
     lines.append(f"Claim: {node.get('text', '')}")
+    lines.append(f"Current truth value: {node.get('truth_value', 'unknown')}")
 
     justs = node.get("justifications", [])
     for ji, j in enumerate(justs):
@@ -159,7 +251,10 @@ def format_belief_for_review(node_id, nodes):
             for ant_id in antecedents:
                 ant_node = nodes.get(ant_id)
                 if ant_node:
-                    lines.append(f"- {ant_id}: {ant_node.get('text', '')}")
+                    lines.append(
+                        f"- {ant_id}: {ant_node.get('text', '')} "
+                        f"{_format_node_state(ant_node)}"
+                    )
                 else:
                     lines.append(f"- {ant_id}: (not found in network)")
 
@@ -168,9 +263,14 @@ def format_belief_for_review(node_id, nodes):
             for out_id in outlist:
                 out_node = nodes.get(out_id)
                 if out_node:
-                    lines.append(f"- {out_id}: {out_node.get('text', '')}")
+                    lines.append(
+                        f"- {out_id}: {out_node.get('text', '')} "
+                        f"{_format_node_state(out_node, outlist_member=True)}"
+                    )
                 else:
                     lines.append(f"- {out_id}: (not found in network)")
+
+        lines.append(_format_gate_state(j, nodes))
 
         if label:
             lines.append(f"Label: {label}")

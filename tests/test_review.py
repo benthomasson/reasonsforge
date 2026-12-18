@@ -9,8 +9,10 @@ import pytest
 
 from reasonsforge.review import (
     format_belief_for_review,
+    gate_state,
     parse_review_response,
     review_beliefs,
+    REVIEW_PROMPT,
 )
 from reasonsforge import api
 from reasonsforge.cli import main
@@ -107,6 +109,51 @@ class TestFormatBeliefForReview:
         assert "Unless (must be OUT):" in result
         assert "premise-c: C is true" in result
 
+    def test_includes_current_truth_value(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("derived-ab", nodes)
+        assert "Current truth value: IN" in result
+
+    def test_reports_gate_state_satisfied(self):
+        nodes = _make_nodes()
+        # premise-c is IN, so the gated-abc gate is violated (active blocker)
+        result = format_belief_for_review("gated-abc", nodes)
+        assert "ACTIVE BLOCKER: gate NOT satisfied" in result
+        assert "Gate state: NOT satisfied" in result
+        assert "active blockers (IN outlist nodes): premise-c" in result
+
+    def test_reports_gate_state_blocked_by_out_antecedent(self):
+        nodes = _make_nodes()
+        nodes["derived-out"] = {
+            "text": "Derived from an OUT antecedent",
+            "truth_value": "IN",
+            "justifications": [
+                {
+                    "type": "SL",
+                    "antecedents": ["gated-abc"],
+                    "outlist": [],
+                    "label": "",
+                }
+            ],
+        }
+        result = format_belief_for_review("derived-out", nodes)
+        assert "gated-abc: ABC holds unless C is present (currently OUT)" in result
+        assert "Gate state: NOT satisfied" in result
+        assert "antecedents not IN: gated-abc" in result
+
+    def test_reports_gate_state_satisfied_when_outlist_out(self):
+        nodes = _make_nodes()
+        nodes["premise-c"]["truth_value"] = "OUT"
+        result = format_belief_for_review("gated-abc", nodes)
+        assert "premise-c: C is true (currently OUT — gate satisfied)" in result
+        assert "Gate state: satisfied" in result
+        assert "ACTIVE BLOCKER" not in result
+
+    def test_reports_gate_state_for_satisfied_derived(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("derived-ab", nodes)
+        assert "Gate state: satisfied" in result
+
     def test_missing_antecedent_graceful(self):
         nodes = _make_nodes()
         nodes["derived-ab"]["justifications"][0]["antecedents"] = [
@@ -159,6 +206,70 @@ class TestFormatBeliefForReview:
         result = format_belief_for_review("premise-a", nodes)
         assert "### premise-a" in result
         assert "Antecedents:" not in result
+
+
+class TestGateState:
+    def test_satisfied_when_antecedents_in_and_outlist_out(self):
+        nodes = _make_nodes()
+        nodes["premise-c"]["truth_value"] = "OUT"
+        state = gate_state(
+            {"antecedents": ["premise-a", "premise-b"], "outlist": ["premise-c"]},
+            nodes,
+        )
+        assert state["satisfied"] is True
+        assert state["active_blockers"] == []
+        assert state["antecedents_not_in"] == []
+
+    def test_not_satisfied_when_outlist_member_in(self):
+        nodes = _make_nodes()
+        # premise-c is IN, so the gate is violated
+        state = gate_state(
+            {"antecedents": ["premise-a", "premise-b"], "outlist": ["premise-c"]},
+            nodes,
+        )
+        assert state["satisfied"] is False
+        assert state["active_blockers"] == ["premise-c"]
+        assert state["antecedents_not_in"] == []
+
+    def test_not_satisfied_when_antecedent_out(self):
+        nodes = _make_nodes()
+        state = gate_state({"antecedents": ["gated-abc"], "outlist": []}, nodes)
+        assert state["satisfied"] is False
+        assert state["active_blockers"] == []
+        assert state["antecedents_not_in"] == ["gated-abc"]
+
+    def test_missing_references_reported(self):
+        nodes = _make_nodes()
+        state = gate_state(
+            {"antecedents": ["nonexistent"], "outlist": ["missing-out"]},
+            nodes,
+        )
+        assert state["satisfied"] is False
+        assert state["active_blockers"] == []
+        assert state["antecedents_not_in"] == ["nonexistent"]
+
+    def test_empty_justification_satisfied(self):
+        nodes = _make_nodes()
+        state = gate_state({"antecedents": [], "outlist": []}, nodes)
+        assert state["satisfied"] is True
+
+
+class TestReviewPromptGateAwareness:
+    def test_prompt_mentions_gate_state(self):
+        assert "gate (outlist) state" in REVIEW_PROMPT
+        assert "active blocker" in REVIEW_PROMPT
+        assert "every outlist node must be OUT" in REVIEW_PROMPT
+
+    def test_prompt_includes_gate_state_of_reviewed_belief(self):
+        nodes = _make_nodes()
+        # premise-c is IN, so gated-abc has an active blocker
+        beliefs_text = "\n\n".join(
+            format_belief_for_review(nid, nodes)
+            for nid in ["gated-abc"]
+        )
+        prompt = REVIEW_PROMPT.format(beliefs=beliefs_text)
+        assert "Gate state: NOT satisfied" in prompt
+        assert "active blockers (IN outlist nodes): premise-c" in prompt
 
 
 class TestParseReviewResponse:
@@ -1205,6 +1316,84 @@ class TestReviewBeliefsMetadata:
 
         node = api.show_node("derived-ab", db_path=db_path)
         assert node["metadata"]["review_result"] == "insufficient"
+
+    def test_review_prompt_consults_gate_state(self, db_path):
+        """Semantic review must consult blocker/gate state (issue #178).
+
+        A gated belief (OUT conclusion blocked by an IN outlist node) must
+        be presented to the LLM with its blocker/gate state, and an IN
+        derived belief with an outlist must report gate satisfaction.
+        """
+        # gated-dep: OUT because its outlist node premise-a is IN
+        api.add_node(
+            "gated-dep",
+            "Gated on premise-a",
+            sl="premise-b",
+            unless="premise-a",
+            label="gated",
+            db_path=db_path,
+        )
+        # derived-unless-c: IN derived belief whose outlist node is OUT
+        api.add_node(
+            "derived-unless-c",
+            "AB unless C",
+            sl="premise-a,premise-b",
+            unless="retracted-blocker",
+            label="unless",
+            db_path=db_path,
+        )
+        api.add_node("retracted-blocker", "Former blocker", db_path=db_path)
+        api.retract_node("retracted-blocker", db_path=db_path)
+        assert api.show_node("gated-dep", db_path=db_path)["truth_value"] == "OUT"
+        assert (
+            api.show_node("derived-unless-c", db_path=db_path)["truth_value"] == "IN"
+        )
+
+        mock_response = json.dumps(
+            [
+                {
+                    "id": "gated-dep",
+                    "valid": True,
+                    "sufficient": True,
+                    "necessary": True,
+                    "unnecessary_antecedents": [],
+                    "comment": "ok",
+                },
+                {
+                    "id": "derived-unless-c",
+                    "valid": True,
+                    "sufficient": True,
+                    "necessary": True,
+                    "unnecessary_antecedents": [],
+                    "comment": "ok",
+                },
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": mock_response, "stderr": ""}
+        )()
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch(
+                "reasonsforge.llm.subprocess.run", return_value=mock_result
+            ) as mock_run,
+        ):
+            api.review_beliefs(
+                belief_ids=["gated-dep", "derived-unless-c"],
+                include_out=True,
+                db_path=db_path,
+            )
+
+        prompt = mock_run.call_args[1]["input"]
+        assert "### gated-dep" in prompt
+        # the IN outlist node is reported as an active blocker
+        assert "premise-a: A is true (currently IN — ACTIVE BLOCKER: gate NOT satisfied)" in prompt
+        assert (
+            "Gate state: NOT satisfied — active blockers (IN outlist nodes): premise-a"
+            in prompt
+        )
+        assert "### derived-unless-c" in prompt
+        assert "Gate state: satisfied" in prompt
 
 
 class TestListNodesReviewFilters:
