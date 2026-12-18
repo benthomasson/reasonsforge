@@ -2977,7 +2977,7 @@ def cmd_review_justifications(args):
 
     reviews = result["results"]
     if not reviews:
-        print("No multi-antecedent SL justifications to review.")
+        print("No SL justifications to review.")
         return
 
     for r in reviews:
@@ -6027,8 +6027,8 @@ def main():
     p.add_argument(
         "--min-antecedents",
         type=int,
-        default=2,
-        help="Only review justifications with at least N antecedents (default: 2)",
+        default=1,
+        help="Only review justifications with at least N antecedents (default: 1)",
     )
     p.add_argument("-m", "--model", default=None, help="Model to use (default: claude)")
     p.add_argument(
