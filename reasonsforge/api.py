@@ -5140,6 +5140,46 @@ def _review_result_id(result: dict):
     return result.get("belief_id") or result.get("id")
 
 
+def _exported_nodes_from_network(net) -> dict:
+    """Build an export_network-style nodes view from a live Network.
+
+    Same shape export_network() produces, so filtering code can operate
+    on the same in-memory network that will be persisted, keeping the
+    read and the write under a single load/operate/save context.
+    """
+    return {
+        nid: {
+            "text": n.text,
+            "truth_value": n.truth_value,
+            "supporting_justification": n.supporting_justification,
+            "justifications": [
+                {
+                    "type": j.type,
+                    "antecedents": j.antecedents,
+                    "outlist": j.outlist,
+                    "label": j.label,
+                    "content_hash": j.content_hash,
+                }
+                for j in n.justifications
+            ],
+            "source": n.source,
+            "source_url": n.source_url,
+            "source_hash": n.source_hash,
+            "text_hash": n.text_hash,
+            "date": n.date,
+            "metadata": {
+                k: v for k, v in n.metadata.items() if not k.startswith("_")
+            },
+            "created_at": n.created_at,
+            "updated_at": n.updated_at,
+            "reviewed_at": n.reviewed_at,
+            "verified_at": n.verified_at,
+            "retracted_at": n.retracted_at,
+        }
+        for nid, n in sorted(net.nodes.items())
+    }
+
+
 def review_beliefs(
     belief_ids: list[str] | None = None,
     model: str = "claude",
@@ -5168,91 +5208,101 @@ def review_beliefs(
     from .derive import _get_depth
     from .review import review_beliefs as _review
 
-    result = export_network(db_path=db_path)
-    nodes = result.get("nodes", {})
+    # Single load/operate/save context: the filtering read and the
+    # persistence write happen against the same in-memory network, so
+    # there is no window where a concurrent save is last-write-wins.
+    with _with_network(db_path, write=not dry_run) as net:
+        nodes = _exported_nodes_from_network(net)
 
-    all_derived = {
-        k: v
-        for k, v in nodes.items()
-        if v.get("truth_value") == "IN"
-        and v.get("justifications")
-        and len(v["justifications"]) > 0
-    }
-    total_derived = len(all_derived)
-
-    if include_out:
-        candidates = {
+        all_derived = {
             k: v
             for k, v in nodes.items()
-            if v.get("justifications") and len(v["justifications"]) > 0
+            if v.get("truth_value") == "IN"
+            and v.get("justifications")
+            and len(v["justifications"]) > 0
         }
-    else:
-        candidates = dict(all_derived)
+        total_derived = len(all_derived)
 
-    if belief_ids:
-        candidates = {k: v for k, v in candidates.items() if k in belief_ids}
-
-    if visible_to is not None:
-        tags = set(visible_to)
-        candidates = {
-            k: v
-            for k, v in candidates.items()
-            if not v.get("metadata", {}).get("access_tags")
-            or all(t in tags for t in v["metadata"]["access_tags"])
-        }
-
-    if min_depth is not None:
-        memo = {}
-        candidates = {
-            k: v
-            for k, v in candidates.items()
-            if _get_depth(k, nodes, all_derived, memo) >= min_depth
-        }
-
-    if depends_on:
-        candidates = {
-            k: v
-            for k, v in candidates.items()
-            if any(
-                depends_on in j.get("antecedents", [])
-                for j in v.get("justifications", [])
-            )
-        }
-
-    if namespace is not None:
-        if namespace == "":
-            candidates = {k: v for k, v in candidates.items() if ":" not in k}
-        else:
+        if include_out:
             candidates = {
-                k: v for k, v in candidates.items() if k.startswith(f"{namespace}:")
+                k: v
+                for k, v in nodes.items()
+                if v.get("justifications") and len(v["justifications"]) > 0
+            }
+        else:
+            candidates = dict(all_derived)
+
+        if belief_ids:
+            candidates = {k: v for k, v in candidates.items() if k in belief_ids}
+
+        if visible_to is not None:
+            tags = set(visible_to)
+            candidates = {
+                k: v
+                for k, v in candidates.items()
+                if not v.get("metadata", {}).get("access_tags")
+                or all(t in tags for t in v["metadata"]["access_tags"])
             }
 
-    if sample is not None and len(candidates) > sample:
-        import random
+        if min_depth is not None:
+            memo = {}
+            candidates = {
+                k: v
+                for k, v in candidates.items()
+                if _get_depth(k, nodes, all_derived, memo) >= min_depth
+            }
 
-        sampled_keys = random.sample(sorted(candidates.keys()), sample)
-        candidates = {k: candidates[k] for k in sampled_keys}
+        if depends_on:
+            candidates = {
+                k: v
+                for k, v in candidates.items()
+                if any(
+                    depends_on in j.get("antecedents", [])
+                    for j in v.get("justifications", [])
+                )
+            }
 
-    review_ids = sorted(candidates.keys())
-    results = _review(
-        nodes, belief_ids=review_ids, model=model, timeout=timeout, on_batch=on_batch
-    )
+        if namespace is not None:
+            if namespace == "":
+                candidates = {
+                    k: v for k, v in candidates.items() if ":" not in k
+                }
+            else:
+                candidates = {
+                    k: v
+                    for k, v in candidates.items()
+                    if k.startswith(f"{namespace}:")
+                }
 
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if sample is not None and len(candidates) > sample:
+            import random
 
-    if not dry_run and results:
-        result_map = {
-            result_id: r
-            for r in results
-            if (result_id := _review_result_id(r)) is not None
-        }
-        with _with_network(db_path, write=True) as net:
+            sampled_keys = random.sample(sorted(candidates.keys()), sample)
+            candidates = {k: candidates[k] for k in sampled_keys}
+
+        review_ids = sorted(candidates.keys())
+        results = _review(
+            nodes,
+            belief_ids=review_ids,
+            model=model,
+            timeout=timeout,
+            on_batch=on_batch,
+        )
+
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+        if not dry_run and results:
+            result_map = {
+                result_id: r
+                for r in results
+                if (result_id := _review_result_id(r)) is not None
+            }
             for nid in review_ids:
                 if nid in net.nodes and nid in result_map:
                     net.nodes[nid].reviewed_at = now
                     net.nodes[nid].updated_at = now
-                    net.nodes[nid].metadata["review_result"] = _classify_review_result(
-                        result_map[nid]
+                    net.nodes[nid].metadata["review_result"] = (
+                        _classify_review_result(result_map[nid])
                     )
 
     invalid = sum(1 for r in results if not r.get("valid", True))

@@ -1206,6 +1206,106 @@ class TestReviewBeliefsMetadata:
         node = api.show_node("derived-ab", db_path=db_path)
         assert node["metadata"]["review_result"] == "insufficient"
 
+    def test_single_load_save_cycle_across_review(self, db_path):
+        """Filtering read and persistence write share one network context.
+
+        Regression test for the two-DB-opens flaw: review_beliefs used to
+        load the network via export_network for filtering, then open a
+        second load/save context for persistence — so the read and the
+        write were not covered by one load/operate/save cycle and the
+        save was last-write-wins. The load must happen before the LLM
+        calls and the save after them, with no reload in between.
+        """
+        events = []
+        real_load = api.Storage.load
+        real_save = api.Storage.save
+
+        def tracking_load(store):
+            events.append("load")
+            return real_load(store)
+
+        def tracking_save(store, network):
+            events.append("save")
+            return real_save(store, network)
+
+        mock_response = json.dumps(
+            [
+                {
+                    "id": "derived-ab",
+                    "valid": True,
+                    "sufficient": True,
+                    "necessary": True,
+                    "unnecessary_antecedents": [],
+                    "comment": "ok",
+                },
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": mock_response, "stderr": ""}
+        )()
+
+        def fake_run(*args, **kwargs):
+            events.append("llm")
+            return mock_result
+
+        with (
+            patch("reasonsforge.api.Storage.load", tracking_load),
+            patch("reasonsforge.api.Storage.save", tracking_save),
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=fake_run),
+        ):
+            api.review_beliefs(belief_ids=["derived-ab"], db_path=db_path)
+
+        # Old code produced ["load", "llm", "load", "save"]: a second load
+        # between the LLM calls and the save meant no lock spanned the
+        # read that drove filtering and the write that persisted results.
+        assert events == ["load", "llm", "save"]
+
+        node = api.show_node("derived-ab", db_path=db_path)
+        assert node["reviewed_at"]
+        assert node["metadata"]["review_result"] == "pass"
+
+    def test_dry_run_never_saves(self, db_path):
+        """dry_run must not persist anything, even with results present."""
+        events = []
+        real_load = api.Storage.load
+        real_save = api.Storage.save
+
+        def tracking_load(store):
+            events.append("load")
+            return real_load(store)
+
+        def tracking_save(store, network):
+            events.append("save")
+            return real_save(store, network)
+
+        mock_response = json.dumps(
+            [
+                {
+                    "id": "derived-ab",
+                    "valid": True,
+                    "sufficient": True,
+                    "necessary": True,
+                    "unnecessary_antecedents": [],
+                    "comment": "ok",
+                },
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": mock_response, "stderr": ""}
+        )()
+        with (
+            patch("reasonsforge.api.Storage.load", tracking_load),
+            patch("reasonsforge.api.Storage.save", tracking_save),
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            api.review_beliefs(belief_ids=["derived-ab"], dry_run=True, db_path=db_path)
+
+        assert events == ["load"]
+        node = api.show_node("derived-ab", db_path=db_path)
+        assert not node["reviewed_at"]
+
 
 class TestListNodesReviewFilters:
     @pytest.fixture
