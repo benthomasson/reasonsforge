@@ -13,6 +13,7 @@ Reasonsforge — a Python package implementing Doyle's (1979) Truth Maintenance 
 - **Forge**: A domain-specific pipeline that scans a source, extracts beliefs, and maintains them
 - **Topics queue**: Each forge maintains a queue of things to explore (files, issues, etc.)
 - **`.forge/` directory**: Per-forge state files (config, topics, reports, progress). Resolved relative to the database path, not cwd.
+- **Cross-forge interface contract**: The mandatory interface every domain forge implements — see `docs/forge-interface-contract.md` and `reasonsforge/forge/contract.py` (validated by `tests/test_forge_interface_contract.py`).
 
 ## Project Structure
 
@@ -49,6 +50,14 @@ tests/                      # 200+ tests
 ```
 
 ## Forges
+
+Every forge implements the cross-forge interface contract documented in
+`docs/forge-interface-contract.md` (machine-checked by
+`reasonsforge/forge/contract.py`): a `commands.py` with `cmd_status(args)`,
+a `pipeline.py` full-run entrypoint where the domain orchestrates steps,
+dispatch through `reasonsforge/forge/cli.py`, shared helpers imported
+from the forge package root, the common pipeline arguments, and
+`.forge/<domain>/` state resolved relative to the database.
 
 ### Code Forge (`reasonsforge code`)
 Analyzes a codebase: scans files into a topic queue, explores each file/function with an LLM, extracts architectural beliefs.

@@ -21,6 +21,14 @@ Reasons Forge analyzes domain-specific sources (codebases, issue trackers, produ
 - `meta` — Cross-domain reasoning across expert belief networks
 - `diary` — Extract beliefs from diary entries and session notes
 
+Every domain forge implements the [cross-forge interface contract](docs/forge-interface-contract.md):
+a shared package layout, command surface (`cmd_status` plus a full-run
+entrypoint), dispatch through `forge/cli.py`, a shared kernel at the forge
+package root, common pipeline arguments, and `.forge/<domain>/` state
+resolved relative to the database. The contract is machine-checked by
+`reasonsforge/forge/contract.py` and enforced in CI by
+`tests/test_forge_interface_contract.py`.
+
 **LLM-powered analysis:**
 - `derive` — generate new beliefs from existing ones
 - `review-beliefs` — validate derived beliefs
