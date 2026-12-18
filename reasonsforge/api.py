@@ -5249,9 +5249,11 @@ def review_beliefs(
         with _with_network(db_path, write=True) as net:
             for nid in review_ids:
                 if nid in net.nodes and nid in result_map:
-                    net.nodes[nid].reviewed_at = now
-                    net.nodes[nid].updated_at = now
-                    net.nodes[nid].metadata["review_result"] = _classify_review_result(
+                    node = net.nodes[nid]
+                    node.metadata = node.metadata or {}
+                    node.reviewed_at = now
+                    node.updated_at = now
+                    node.metadata["review_result"] = _classify_review_result(
                         result_map[nid]
                     )
 
