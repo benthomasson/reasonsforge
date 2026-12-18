@@ -2774,11 +2774,11 @@ def cmd_review_beliefs(args):
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / f"review-beliefs-{ts.replace(':', '')}.json"
 
-    def _build_report(results, status):
+    def _build_report(results, status, complete=None, failed=None):
         invalid = sum(1 for r in results if not r.get("valid", True))
         insufficient = sum(1 for r in results if not r.get("sufficient", True))
         unnecessary = sum(1 for r in results if not r.get("necessary", True))
-        return {
+        report = {
             "timestamp": ts,
             "status": status,
             "model": model,
@@ -2801,14 +2801,22 @@ def cmd_review_beliefs(args):
             },
             "results": results,
         }
+        if complete is not None:
+            report["complete"] = complete
+        if failed is not None:
+            report["failed"] = failed
+        return report
 
-    def _write_report(results, status):
+    def _write_report(results, status, complete=None, failed=None):
         if report_path is not None:
-            report_path.write_text(json.dumps(_build_report(results, status), indent=2))
+            report_path.write_text(
+                json.dumps(_build_report(results, status, complete, failed), indent=2)
+            )
 
-    on_batch = (
-        (lambda results: _write_report(results, "partial")) if write_report else None
-    )
+    def _partial_report(results):
+        return _write_report(results, "partial", complete=False, failed=True)
+
+    on_batch = _partial_report if write_report else None
 
     result = api.review_beliefs(
         belief_ids=args.ids or None,
@@ -2825,8 +2833,25 @@ def cmd_review_beliefs(args):
         db_path=args.db,
     )
 
+    # The report status must reflect the actual review outcome: an
+    # incomplete or failed review is recorded as "partial" so downstream
+    # consumers can tell a certified review from an interrupted one.
+    review_complete = bool(result.get("complete"))
+    final_status = "complete" if review_complete else "partial"
+
     reviews = result["results"]
     if not reviews:
+        # A review that produced no results (e.g. every batch failed) is a
+        # failed review — record it in the report before returning so the
+        # audit trail shows the review ran and did not certify anything.
+        if report_path is not None:
+            _write_report(
+                reviews,
+                final_status,
+                complete=review_complete,
+                failed=bool(result.get("failed")),
+            )
+            print(f"  Report: {report_path}")
         print("No derived beliefs to review.")
         cost = format_cost_summary()
         if cost:
@@ -2867,7 +2892,12 @@ def cmd_review_beliefs(args):
     )
 
     if report_path is not None:
-        report = _build_report(reviews, "complete")
+        report = _build_report(
+            reviews,
+            final_status,
+            complete=review_complete,
+            failed=bool(result.get("failed")),
+        )
         report["total_derived"] = result["total_derived"]
         report_path.write_text(json.dumps(report, indent=2))
         print(f"  Report: {report_path}")
