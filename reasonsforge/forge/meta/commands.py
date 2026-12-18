@@ -10,10 +10,11 @@ import json
 import os
 import re
 import sys
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 from . import META_DIR
+from ..commands_common import REASONS_DB, create_entry, load_config, save_config
 from .prompts import (
     ASK_FALLBACK_PROMPT,
     build_contradictions_prompt,
@@ -25,27 +26,22 @@ from .topics import (
     pending_count,
 )
 
-REASONS_DB = "reasons.db"
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+# The helpers below bind the shared implementations in
+# ``reasonsforge.forge.commands_common`` to this domain's directory constant.
 
 
 def _load_config() -> dict | None:
     """Load .forge/meta/config.json if it exists."""
-    config_path = Path.cwd() / META_DIR / "config.json"
-    if config_path.is_file():
-        return json.loads(config_path.read_text())
-    return None
+    return load_config(META_DIR)
 
 
 def _save_config(config: dict) -> None:
     """Save config to .forge/meta/config.json."""
-    config_dir = Path.cwd() / META_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.json").write_text(json.dumps(config, indent=2))
+    save_config(config, META_DIR)
 
 
 def _require_config() -> dict:
@@ -65,23 +61,7 @@ def _get_meta_dir() -> str:
 
 def _create_entry(topic: str, title: str, content: str, model: str = "") -> Path | None:
     """Write an entry file directly to summaries/YYYY/MM/DD/."""
-    from ..utils import unique_path
-
-    today = date.today()
-    summary_dir = (
-        Path("summaries") / str(today.year) / f"{today.month:02d}" / f"{today.day:02d}"
-    )
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%H%M")
-    entry_name = f"{topic}-{timestamp}"
-    entry_path = unique_path(summary_dir / f"{entry_name}.md")
-    parts = []
-    if model:
-        parts.append(f'---\nmodel: "{model}"\ndate: {today.isoformat()}\n---\n\n')
-    parts.append(f"# {title}\n\n{content}\n")
-    entry_path.write_text("".join(parts))
-    print(f"Entry: {entry_path}", file=sys.stderr)
-    return entry_path
+    return create_entry(topic, title, content, model=model, timestamped=True)
 
 
 def _load_network(db_path: str = REASONS_DB) -> dict:

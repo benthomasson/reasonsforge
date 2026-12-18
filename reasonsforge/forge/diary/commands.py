@@ -1,6 +1,5 @@
 """Diary forge commands — extract beliefs from diary entries."""
 
-import os
 import re
 import sys
 import time
@@ -9,21 +8,16 @@ from types import SimpleNamespace
 
 from .. import REASONS_DB
 from . import PROJECT_DIR
+from ..commands_common import get_db_path, get_domain_dir
 from ..report import Report
 
 
 def _get_db_path(args) -> str:
-    db = getattr(args, "db", None)
-    if db:
-        return db
-    return getattr(args, "output", REASONS_DB)
+    return get_db_path(args)
 
 
 def _get_project_dir(args=None) -> str:
-    if args is not None:
-        db_path = os.path.abspath(_get_db_path(args))
-        return os.path.join(os.path.dirname(db_path), PROJECT_DIR)
-    return str(Path.cwd() / PROJECT_DIR)
+    return get_domain_dir(args, PROJECT_DIR)
 
 
 def _count_beliefs():

@@ -15,6 +15,20 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import PRODUCT_DIR
+from ..commands_common import (
+    REASONS_DB,
+    cache_issues,
+    create_entry,
+    enqueue_topics,
+    get_db_path,
+    get_domain_dir,
+    get_source,
+    load_cached_issues,
+    load_config,
+    parse_beliefs_from_response,
+    report_beliefs,
+    save_config,
+)
 from .prompts import (
     PROPOSE_BELIEFS_PRODUCT,
     REVIEW_PROPOSALS_PROMPT,
@@ -26,17 +40,14 @@ from .prompts import (
 from ..project.sources import GitHubSource, GitLabSource, JiraSource, Issue
 from .topics import (
     Topic,
-    add_topics,
     load_queue,
-    parse_topics_from_response,
     pending_count,
     pop_at,
     pop_multiple,
     pop_next,
     skip_topic,
 )
-
-REASONS_DB = "reasons.db"
+from . import topics as topics_module
 
 _RELATIVE_DATE_RE = re.compile(r"(\d+)\s*(day|week|month)s?\s*ago", re.IGNORECASE)
 
@@ -57,6 +68,8 @@ _CRITICAL_KEYWORDS = re.compile(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+# The helpers below bind the shared implementations in
+# ``reasonsforge.forge.commands_common`` to this domain's directory constant.
 
 
 def _parse_since_date(since_str: str) -> datetime:
@@ -97,142 +110,51 @@ def _parse_issue_updated(updated: str) -> datetime:
 
 
 def _load_config() -> dict | None:
-    config_path = Path.cwd() / PRODUCT_DIR / "config.json"
-    if config_path.is_file():
-        return json.loads(config_path.read_text())
-    return None
+    return load_config(PRODUCT_DIR)
 
 
 def _save_config(config: dict) -> None:
-    config_dir = Path.cwd() / PRODUCT_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.json").write_text(json.dumps(config, indent=2))
+    save_config(config, PRODUCT_DIR)
 
 
 def _get_db_path(args) -> str:
-    db = getattr(args, "db", None)
-    if db:
-        return db
-    return getattr(args, "output", REASONS_DB)
+    return get_db_path(args)
 
 
 def _get_product_dir(args=None) -> str:
-    if args is not None:
-        db_path = os.path.abspath(_get_db_path(args))
-        return os.path.join(os.path.dirname(db_path), PRODUCT_DIR)
-    return str(Path.cwd() / PRODUCT_DIR)
+    return get_domain_dir(args, PRODUCT_DIR)
 
 
 def _get_source(config: dict) -> GitHubSource | GitLabSource | JiraSource:
     """Create the appropriate source from config."""
-    platform = config["platform"]
-    if platform == "github":
-        return GitHubSource(config["repo"])
-    elif platform == "gitlab":
-        return GitLabSource(config["repo"])
-    elif platform == "jira":
-        return JiraSource(
-            config["project"],
-            url=config.get("jira_url"),
-        )
-    else:
-        raise ValueError(f"Unknown platform: {platform}")
+    return get_source(config)
 
 
 def _create_entry(topic: str, title: str, content: str, model: str = "") -> Path | None:
     """Write an entry file directly (replaces subprocess call to entry CLI)."""
-    from ..utils import unique_path
-
-    today = date.today()
-    summary_dir = (
-        Path("summaries") / str(today.year) / f"{today.month:02d}" / f"{today.day:02d}"
-    )
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%H%M")
-    entry_name = f"{topic}-{timestamp}"
-    entry_path = unique_path(summary_dir / f"{entry_name}.md")
-    parts = []
-    if model:
-        parts.append(f'---\nmodel: "{model}"\ndate: {today.isoformat()}\n---\n\n')
-    parts.append(f"# {title}\n\n{content}\n")
-    entry_path.write_text("".join(parts))
-    print(f"Entry: {entry_path}", file=sys.stderr)
-    return entry_path
+    return create_entry(topic, title, content, model=model, timestamped=True)
 
 
 def _enqueue_topics(response: str, source: str, product_dir: str | None = None) -> None:
-    new_topics = parse_topics_from_response(response, source=source)
-    if new_topics:
-        added = add_topics(new_topics, product_dir)
-        if added:
-            total = pending_count(product_dir)
-            print(f"Queued {added} new topic(s) ({total} pending)", file=sys.stderr)
+    enqueue_topics(response, source, product_dir, topics_module)
 
 
 def _parse_beliefs_from_response(response: str) -> list[dict]:
-    section_match = re.search(
-        r"#+\s*Beliefs?\s*\n(.*?)(?=\n#|\Z)",
-        response,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not section_match:
-        return []
-    beliefs = []
-    pattern = re.compile(r"^[-*]\s+`([^`]+)`\s*(?:—|-|:)\s*(.+)$", re.MULTILINE)
-    for match in pattern.finditer(section_match.group(1)):
-        beliefs.append({"id": match.group(1), "text": match.group(2).strip()})
-    return beliefs
+    return parse_beliefs_from_response(response)
 
 
 def _report_beliefs(response: str) -> None:
-    beliefs = _parse_beliefs_from_response(response)
-    if beliefs:
-        print(f"Surfaced {len(beliefs)} belief(s):", file=sys.stderr)
-        for b in beliefs[:5]:
-            print(f"  {b['id']}: {b['text'][:80]}", file=sys.stderr)
+    report_beliefs(response)
 
 
 def _cache_issues(issues: list[Issue], product_dir: str) -> None:
     """Cache fetched issues so explore can reference them without re-fetching."""
-    cache_path = os.path.join(product_dir, "issues-cache.json")
-    data = {}
-    if os.path.isfile(cache_path):
-        with open(cache_path) as f:
-            data = json.load(f)
-    for issue in issues:
-        data[issue.id] = {
-            "id": issue.id,
-            "title": issue.title,
-            "url": issue.url,
-            "platform": issue.platform,
-            "body": issue.body,
-            "state": issue.state,
-            "labels": issue.labels,
-            "assignees": issue.assignees,
-            "milestone": issue.milestone,
-            "priority": issue.priority,
-            "issue_type": issue.issue_type,
-            "parent": issue.parent,
-            "children": issue.children,
-            "linked": issue.linked,
-            "author": issue.author,
-            "created": issue.created,
-            "updated": issue.updated,
-            "closed": issue.closed,
-            "comment_count": issue.comment_count,
-        }
-    os.makedirs(product_dir, exist_ok=True)
-    with open(cache_path, "w") as f:
-        json.dump(data, f, indent=2)
+    cache_issues(issues, product_dir)
 
 
 def _load_cached_issues(product_dir: str) -> dict:
     """Load cached issues."""
-    cache_path = os.path.join(product_dir, "issues-cache.json")
-    if not os.path.isfile(cache_path):
-        return {}
-    with open(cache_path) as f:
-        return json.load(f)
+    return load_cached_issues(product_dir)
 
 
 def _build_topic_prompt(topic: Topic, config: dict | None, product_dir: str) -> str:
