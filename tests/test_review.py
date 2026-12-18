@@ -469,6 +469,18 @@ class TestReviewBeliefs:
         # 2 derived IN beliefs (derived-ab, derived-deep) = 2 batches
         assert mock_run.call_count == 2
 
+    def test_batch_size_zero_raises_value_error(self):
+        """batch_size=0 must fail fast with ValueError, not ZeroDivisionError."""
+        nodes = _make_nodes()
+        with pytest.raises(ValueError, match="batch_size"):
+            review_beliefs(nodes, batch_size=0)
+
+    def test_batch_size_negative_raises_value_error(self):
+        """Negative batch_size must fail fast with ValueError."""
+        nodes = _make_nodes()
+        with pytest.raises(ValueError, match="batch_size"):
+            review_beliefs(nodes, batch_size=-3)
+
     def test_timeout_passed_through(self):
         nodes = _make_nodes()
         mock_response = json.dumps(
