@@ -125,7 +125,9 @@ def cmd_remove_outlist(args):
             outlist_id=args.outlist_id,
             **_backend_kwargs(args),
         )
-        print(f"Removed {result['removed_outlist']} from outlist of {result['node_id']}")
+        print(
+            f"Removed {result['removed_outlist']} from outlist of {result['node_id']}"
+        )
         print(
             f"  Truth value: {result['old_truth_value']} → {result['new_truth_value']}"
         )
@@ -1288,8 +1290,7 @@ def cmd_sync_status(args):
 def _is_in_rebase():
     """Check if we're in the middle of a git rebase."""
     git_dir = subprocess.run(
-        ["git", "rev-parse", "--git-dir"],
-        capture_output=True, text=True
+        ["git", "rev-parse", "--git-dir"], capture_output=True, text=True
     )
     if git_dir.returncode != 0:
         return False
@@ -1308,7 +1309,9 @@ def _cmd_merge_rebase(args):
     network_json = getattr(args, "theirs_file", "network.json")
 
     if not _is_in_rebase():
-        print("Error: not in a git rebase — use 'merge' without --rebase", file=sys.stderr)
+        print(
+            "Error: not in a git rebase — use 'merge' without --rebase", file=sys.stderr
+        )
         sys.exit(1)
 
     # Step 1: checkout the remote's version (--ours in rebase = upstream)
@@ -1350,7 +1353,10 @@ def _cmd_merge_rebase(args):
     print("Continuing rebase...")
     r = subprocess.run(["git", "rebase", "--continue"])
     if r.returncode != 0:
-        print("Rebase continue failed — you may need to resolve other conflicts", file=sys.stderr)
+        print(
+            "Rebase continue failed — you may need to resolve other conflicts",
+            file=sys.stderr,
+        )
         sys.exit(r.returncode)
 
     print("Done.")
@@ -4675,6 +4681,31 @@ def main():
         help="Worker scope: tenant (default) or global (cross-tenant)",
     )
 
+    # job (Cloud Run dispatch)
+    p = sub.add_parser(
+        "job",
+        help="Dispatch and monitor Cloud Run forge jobs",
+    )
+    job_sub = p.add_subparsers(dest="job_command")
+
+    jp = job_sub.add_parser("run", help="Dispatch a new job execution")
+    jp.add_argument(
+        "task_type",
+        help="Task type to run",
+    )
+    jp.add_argument("--config", default="{}", help="JSON task config string")
+    jp.add_argument("-m", "--model", default=None, help="LLM model")
+    jp.add_argument("--task-id", default="", help="Task ID for edge API")
+    jp.add_argument("--tenant-id", default="", help="Tenant ID")
+    jp.add_argument("--domain-id", default="", help="Domain ID")
+    jp.add_argument("--edge-url", default="", help="Edge API base URL")
+    jp.add_argument("--edge-token", default="", help="Edge API token")
+    jp.add_argument("--region", default=None, help="GCP region")
+    jp.add_argument("--job-name", default=None, help="Cloud Run Job name")
+
+    jp = job_sub.add_parser("status", help="Check execution status")
+    jp.add_argument("execution_name", help="Execution resource name")
+
     # init
     p = sub.add_parser("init", help="Initialize a new RMS database")
     p.add_argument("--force", action="store_true", help="Overwrite existing database")
@@ -5380,7 +5411,12 @@ def main():
     p = sub.add_parser(
         "merge", help="Merge a remote network.json into local reasons.db"
     )
-    p.add_argument("theirs_file", nargs="?", default="network.json", help="Path to remote network.json to merge in (default: network.json)")
+    p.add_argument(
+        "theirs_file",
+        nargs="?",
+        default="network.json",
+        help="Path to remote network.json to merge in (default: network.json)",
+    )
     p.add_argument(
         "--strategy",
         choices=["ours", "theirs", "newest", "interactive"],
@@ -6758,10 +6794,53 @@ def main():
         "worker": lambda args: __import__(
             "reasonsforge.worker", fromlist=["cmd_worker"]
         ).cmd_worker(args),
+        "job": lambda args: _dispatch_job(args),
         "forge": lambda args: _dispatch_forge(args, _forge_commands),
         **_forge_type_commands,
     }
     commands[args.command](args)
+
+
+def _dispatch_job(args):
+    from .cloud_run import dispatch, get_execution_status
+
+    if args.job_command == "run":
+        try:
+            config = json.loads(args.config)
+        except json.JSONDecodeError:
+            print(f"Invalid --config JSON: {args.config}", file=sys.stderr)
+            sys.exit(1)
+        result = dispatch(
+            task_type=args.task_type,
+            config=config,
+            task_id=args.task_id,
+            tenant_id=args.tenant_id,
+            domain_id=args.domain_id,
+            model=args.model,
+            edge_base_url=args.edge_url,
+            edge_token=args.edge_token,
+            region=args.region,
+            job_name=args.job_name,
+        )
+        if "error" in result:
+            print(f"Error: {result['error']}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Dispatched: {result['execution_name']}")
+    elif args.job_command == "status":
+        result = get_execution_status(args.execution_name)
+        if "error" in result:
+            print(f"Error: {result['error']}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Status: {result['status']}")
+        if result.get("create_time"):
+            print(f"Created: {result['create_time']}")
+        if result.get("completion_time"):
+            print(f"Completed: {result['completion_time']}")
+        if result.get("log_uri"):
+            print(f"Logs: {result['log_uri']}")
+    else:
+        print("Usage: reasonsforge job <run|status>", file=sys.stderr)
+        sys.exit(1)
 
 
 def _dispatch_forge(args, forge_commands):

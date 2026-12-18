@@ -1,23 +1,50 @@
-FROM python:3.12-slim
+FROM quay.io/centos/centos:stream9
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        git curl ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+ARG FORGE_USER=forge
 
-RUN pip install --no-cache-dir \
-    uv
+# System packages
+RUN dnf install -y --allowerasing \
+        python3 python3-pip \
+        git \
+        bzip2 zstd gzip tar \
+        curl which procps-ng \
+    && dnf clean all
 
-ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin
-RUN uv tool install "reasonsforge[openai,forge] @ git+https://github.com/benthomasson/reasonsforge" \
-    && uv tool install git+https://github.com/benthomasson/ftl-reasons \
-    && chmod -R a+rX /opt/uv-tools \
-    && chmod a+rx /usr/local/bin/reasonsforge /usr/local/bin/reasonsforge-mcp \
-       /usr/local/bin/reasons /usr/local/bin/reasons-mcp
+RUN curl -fsSL https://cli.github.com/packages/rpm/gh-cli.repo \
+    > /etc/yum.repos.d/gh-cli.repo \
+    && dnf install -y gh \
+    && dnf clean all
 
-RUN mkdir -p /workspace /home/forge/workspace
-WORKDIR /home/forge/workspace
+# Create forge user
+RUN useradd -m -s /bin/bash ${FORGE_USER}
+
+# Install uv + reasonsforge as forge user
+USER ${FORGE_USER}
+WORKDIR /home/${FORGE_USER}
+
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+
+RUN export PATH=$HOME/.local/bin:$PATH \
+    && uv python install 3.14 \
+    && uv tool install --python 3.14 "reasonsforge[openai,forge] @ git+https://github.com/benthomasson/reasonsforge" \
+    && uv tool install --python 3.14 git+https://github.com/benthomasson/ftl-reasons
+
+RUN mkdir -p /home/${FORGE_USER}/workspace
+
+USER root
+
+# Git identity — use --system so it applies regardless of which UID runs
+RUN git config --system user.email 'forge@reasonsforge.com' \
+    && git config --system user.name 'Reasonsforge' \
+    && git config --system init.defaultBranch main
+
+RUN chmod 755 /home/${FORGE_USER}
 
 COPY entrypoint.sh /entrypoint.sh
+COPY generate_stories.py /home/${FORGE_USER}/generate_stories.py
 RUN chmod +x /entrypoint.sh
+
+USER ${FORGE_USER}
+WORKDIR /home/${FORGE_USER}/workspace
 
 ENTRYPOINT ["/entrypoint.sh"]
