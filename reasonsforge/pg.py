@@ -1514,6 +1514,25 @@ class PgApi:
                             }
                         )
 
+            if visible_to is not None:
+                # Transitive closure: drop nodes whose justifications reference
+                # nodes that are not emitted (filtered out or missing), so no
+                # emitted node carries a dangling reference.
+                while True:
+                    dangling = {
+                        nid
+                        for nid, ndata in nodes.items()
+                        if any(
+                            ref not in nodes
+                            for j in ndata["justifications"]
+                            for ref in list(j["antecedents"]) + list(j["outlist"])
+                        )
+                    }
+                    if not dangling:
+                        break
+                    for nid in dangling:
+                        del nodes[nid]
+
             cur.execute(
                 "SELECT id, nodes, discovered, resolution FROM rms_nogoods "
                 "WHERE project_id = %s ORDER BY id",

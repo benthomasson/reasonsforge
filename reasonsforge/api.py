@@ -46,6 +46,45 @@ def _is_visible(node, visible_to: list[str]) -> bool:
     return all(t in visible_set for t in tags)
 
 
+def _self_contained_ids(
+    nodes_by_id: dict, visible_to: list[str] | None
+) -> set[str]:
+    """Return the set of node IDs that can be emitted without dangling references.
+
+    When visible_to is None, every node is emitted (no visibility filtering,
+    so no references are hidden by the export). Otherwise a node is a
+    candidate only if it is visible to the caller, and a candidate is emitted
+    only when every node ID referenced by its justifications (antecedents and
+    outlist) is itself emitted. Pruning repeats to a fixpoint, so the exported
+    graph is transitively closed: no emitted node points at a filtered-out or
+    missing node.
+    """
+    if visible_to is None:
+        return set(nodes_by_id)
+
+    candidates = {
+        nid
+        for nid, node in nodes_by_id.items()
+        if _is_visible(node, visible_to)
+    }
+
+    # Prune to a fixpoint: keep dropping nodes that reference IDs outside the
+    # emitted set until no more references dangle.
+    while True:
+        dangling = set()
+        for nid in candidates:
+            for j in nodes_by_id[nid].justifications:
+                for ref in list(j.antecedents) + list(j.outlist):
+                    if ref not in candidates:
+                        dangling.add(nid)
+                        break
+                if nid in dangling:
+                    break
+        if not dangling:
+            return candidates
+        candidates -= dangling
+
+
 def _resolve_namespace(node_id: str, namespace: str | None) -> str:
     """Prefix node_id with namespace if provided and not already namespaced.
 
@@ -1898,6 +1937,7 @@ def export_network(
         )
 
     with _with_network(db_path) as net:
+        emitted_ids = _self_contained_ids(net.nodes, visible_to)
         nodes = {
             nid: {
                 "text": n.text,
@@ -1928,7 +1968,7 @@ def export_network(
                 "retracted_at": n.retracted_at,
             }
             for nid, n in sorted(net.nodes.items())
-            if visible_to is None or _is_visible(n, visible_to)
+            if nid in emitted_ids
         }
         meta = build_meta(
             project_name=net.meta.get("project_name", ""),
@@ -1946,11 +1986,7 @@ def export_network(
                     "resolution": ng.resolution,
                 }
                 for ng in net.nogoods
-                if visible_to is None
-                or all(
-                    n in net.nodes and _is_visible(net.nodes[n], visible_to)
-                    for n in ng.nodes
-                )
+                if visible_to is None or all(n in emitted_ids for n in ng.nodes)
             ],
             "repos": dict(net.repos),
         }
