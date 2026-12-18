@@ -1206,6 +1206,57 @@ class TestReviewBeliefsMetadata:
         node = api.show_node("derived-ab", db_path=db_path)
         assert node["metadata"]["review_result"] == "insufficient"
 
+    def test_review_result_written_when_metadata_is_none(self, db_path):
+        """Persistence must not raise when a reviewed node has metadata=None.
+
+        Other API writers normalize with `node.metadata or {}`; the review
+        write path must tolerate a live node whose metadata is None instead
+        of raising TypeError on item assignment.
+        """
+        import contextlib
+
+        from reasonsforge.api import _with_network as real_with_network
+
+        def with_none_metadata(db, write=False):
+            @contextlib.contextmanager
+            def cm():
+                with real_with_network(db, write=write) as net:
+                    if write and "derived-ab" in net.nodes:
+                        net.nodes["derived-ab"].metadata = None
+                    yield net
+
+            return cm()
+
+        mock_response = json.dumps(
+            [
+                {
+                    "id": "derived-ab",
+                    "valid": True,
+                    "sufficient": True,
+                    "necessary": True,
+                    "unnecessary_antecedents": [],
+                    "comment": "ok",
+                },
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": mock_response, "stderr": ""}
+        )()
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+            patch(
+                "reasonsforge.api._with_network", side_effect=with_none_metadata
+            ),
+        ):
+            result = api.review_beliefs(belief_ids=["derived-ab"], db_path=db_path)
+
+        assert result["reviewed"] == 1
+        assert result["complete"] is True
+        node = api.show_node("derived-ab", db_path=db_path)
+        assert node["reviewed_at"]
+        assert node["metadata"]["review_result"] == "pass"
+
 
 class TestListNodesReviewFilters:
     @pytest.fixture
