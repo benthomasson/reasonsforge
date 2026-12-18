@@ -10,6 +10,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from ...utils import unique_path
 from ..language import detect_language
 from ..git_utils import extract_changed_files, get_diff
 
@@ -66,6 +67,26 @@ def pr_output_dir_name(pr_ref: str) -> str:
     if repo:
         return f"{repo.replace('/', '-')}-{pr_number}"
     return f"pr-{pr_number}"
+
+
+def _artifact_path(output_dir: str, filename: str) -> str:
+    """Return a collision-free path for a review artifact inside output_dir.
+
+    Review artifacts used to be written under fixed names (e.g. ``report.md``,
+    ``observations.json``, ``00-auto-coverage.json``). When ``output_dir`` is
+    user-supplied or reused across runs, those fixed names silently overwrote
+    artifacts from a previous run. This helper resolves a distinct path
+    (suffixing ``-2``, ``-3``, ... case-insensitively) so each run preserves
+    prior artifacts instead of clobbering them.
+    """
+    return str(unique_path(Path(output_dir) / filename))
+
+
+def _write_artifact(
+    output_dir: str, filename: str, mode: str = "w", **kwargs
+):
+    """Open a collision-free artifact file inside output_dir for writing."""
+    return open(_artifact_path(output_dir, filename), mode, **kwargs)
 
 
 def get_pr_diff(pr_ref: str) -> tuple[str, str, str]:
@@ -616,7 +637,7 @@ def cmd_review(args) -> None:
                 file=sys.stderr,
             )
         if all_observations:
-            with open(os.path.join(output_dir, "00-auto-coverage.json"), "w") as f:
+            with _write_artifact(output_dir, "00-auto-coverage.json") as f:
                 json.dump(all_observations, f, indent=2, default=str)
 
     fn_context = {}
@@ -630,7 +651,7 @@ def cmd_review(args) -> None:
             print(
                 f"Auto-gathered {len(fn_context)} function body(ies)", file=sys.stderr
             )
-            with open(os.path.join(output_dir, "00-auto-functions.json"), "w") as f:
+            with _write_artifact(output_dir, "00-auto-functions.json") as f:
                 json.dump(fn_context, f, indent=2, default=str)
 
     if repo != ".":
@@ -654,7 +675,7 @@ def cmd_review(args) -> None:
                 f"Auto-discovered {len(test_files)} related test file(s)",
                 file=sys.stderr,
             )
-            with open(os.path.join(output_dir, "00-auto-tests.json"), "w") as f:
+            with _write_artifact(output_dir, "00-auto-tests.json") as f:
                 json.dump(test_context, f, indent=2, default=str)
         else:
             print("No related test files found.", file=sys.stderr)
@@ -715,7 +736,7 @@ def cmd_review(args) -> None:
                     f"Found {len(gated_beliefs)} gated belief(s) relevant to changed files",
                     file=sys.stderr,
                 )
-            with open(os.path.join(output_dir, "00-reasons-beliefs.json"), "w") as f:
+            with _write_artifact(output_dir, "00-reasons-beliefs.json") as f:
                 json.dump(
                     {"beliefs": matched_beliefs, "gated": gated_beliefs},
                     f,
@@ -744,7 +765,9 @@ def cmd_review(args) -> None:
             all_observations["test_execution_summary"] = format_test_results(
                 test_results
             )
-            with open(os.path.join(output_dir, "00-auto-test-results.json"), "w") as f:
+            with _write_artifact(
+                output_dir, "00-auto-test-results.json"
+            ) as f:
                 json.dump(test_results, f, indent=2, default=str)
         else:
             print(f"Tests skipped: {test_results['output']}", file=sys.stderr)
@@ -785,11 +808,11 @@ def cmd_review(args) -> None:
 
     print("\n=== Security gate ===", file=sys.stderr)
     security_prompt = build_security_scan_prompt(diff_content, pr_metadata)
-    with open(os.path.join(output_dir, "security-scan-prompt.txt"), "w") as f:
+    with _write_artifact(output_dir, "security-scan-prompt.txt") as f:
         f.write(security_prompt)
 
     security_response = asyncio.run(run_model(observe_model, security_prompt))
-    with open(os.path.join(output_dir, "security-scan-response.txt"), "w") as f:
+    with _write_artifact(output_dir, "security-scan-response.txt") as f:
         f.write(security_response)
 
     security_passed = True
@@ -805,7 +828,8 @@ def cmd_review(args) -> None:
     except (json.JSONDecodeError, ValueError):
         pass
 
-    with open(os.path.join(output_dir, "security-scan.json"), "w") as f:
+    security_scan_path = _artifact_path(output_dir, "security-scan.json")
+    with open(security_scan_path, "w", encoding="utf-8") as f:
         json.dump(
             {"safe": security_passed, "findings": security_findings},
             f,
@@ -830,7 +854,7 @@ def cmd_review(args) -> None:
             file=sys.stderr,
         )
         print(
-            f"Security scan saved to {output_dir}/security-scan.json", file=sys.stderr
+            f"Security scan saved to {security_scan_path}", file=sys.stderr
         )
         sys.exit(3)
 
@@ -843,14 +867,14 @@ def cmd_review(args) -> None:
 
         print(f"Gathering observations with {observe_model}...", file=sys.stderr)
         observe_prompt = build_observe_prompt(diff_content)
-        with open(
-            os.path.join(output_dir, f"{iter_prefix}-observe-prompt.txt"), "w"
+        with _write_artifact(
+            output_dir, f"{iter_prefix}-observe-prompt.txt"
         ) as f:
             f.write(observe_prompt)
 
         observe_response = asyncio.run(run_model(observe_model, observe_prompt))
-        with open(
-            os.path.join(output_dir, f"{iter_prefix}-observe-response.txt"), "w"
+        with _write_artifact(
+            output_dir, f"{iter_prefix}-observe-response.txt"
         ) as f:
             f.write(observe_response)
 
@@ -870,8 +894,8 @@ def cmd_review(args) -> None:
                 print(
                     f"WARNING: {len(failed_obs)} observation(s) failed", file=sys.stderr
                 )
-            with open(
-                os.path.join(output_dir, f"{iter_prefix}-observations.json"), "w"
+            with _write_artifact(
+                output_dir, f"{iter_prefix}-observations.json"
             ) as f:
                 json.dump(new_obs, f, indent=2, default=str)
             succeeded = len(new_obs) - len(failed_obs)
@@ -912,8 +936,8 @@ def cmd_review(args) -> None:
                 fixing_beliefs=fixing_beliefs,
                 ci_status=ci_status,
             )
-        with open(
-            os.path.join(output_dir, f"{iter_prefix}-review-prompt.txt"), "w"
+        with _write_artifact(
+            output_dir, f"{iter_prefix}-review-prompt.txt"
         ) as f:
             f.write(review_prompt)
 
@@ -930,9 +954,8 @@ def cmd_review(args) -> None:
 
         for model_review in reviews:
             safe_model = model_review.model.replace("/", "-").replace(":", "-")
-            with open(
-                os.path.join(output_dir, f"{iter_prefix}-{safe_model}-response.txt"),
-                "w",
+            with _write_artifact(
+                output_dir, f"{iter_prefix}-{safe_model}-response.txt"
             ) as f:
                 f.write(model_review.raw_response)
 
@@ -964,12 +987,9 @@ def cmd_review(args) -> None:
                         ci_status=ci_status,
                         belief_feedback=feedback,
                     )
-                    with open(
-                        os.path.join(
-                            output_dir,
-                            f"{iter_prefix}-review-feedback-prompt.txt",
-                        ),
-                        "w",
+                    with _write_artifact(
+                        output_dir,
+                        f"{iter_prefix}-review-feedback-prompt.txt",
                     ) as f:
                         f.write(review_prompt)
 
@@ -988,12 +1008,9 @@ def cmd_review(args) -> None:
                         safe_model = model_review.model.replace("/", "-").replace(
                             ":", "-"
                         )
-                        with open(
-                            os.path.join(
-                                output_dir,
-                                f"{iter_prefix}-{safe_model}-feedback-response.txt",
-                            ),
-                            "w",
+                        with _write_artifact(
+                            output_dir,
+                            f"{iter_prefix}-{safe_model}-feedback-response.txt",
                         ) as f:
                             f.write(model_review.raw_response)
 
@@ -1037,11 +1054,11 @@ def cmd_review(args) -> None:
             file=sys.stderr,
         )
         gap_prompt = build_gap_check_prompt(combined, changed_files=changed_files)
-        with open(os.path.join(output_dir, "gap-check-prompt.txt"), "w") as f:
+        with _write_artifact(output_dir, "gap-check-prompt.txt") as f:
             f.write(gap_prompt)
 
         gap_response = asyncio.run(run_model(observe_model, gap_prompt))
-        with open(os.path.join(output_dir, "gap-check-response.txt"), "w") as f:
+        with _write_artifact(output_dir, "gap-check-response.txt") as f:
             f.write(gap_response)
 
         gap_obs = parse_observe_response(gap_response)
@@ -1057,8 +1074,8 @@ def cmd_review(args) -> None:
 
                 gap_results = asyncio.run(run_observations(new_gap_obs, repo))
                 all_observations.update(gap_results)
-                with open(
-                    os.path.join(output_dir, "gap-check-observations.json"), "w"
+                with _write_artifact(
+                    output_dir, "gap-check-observations.json"
                 ) as f:
                     json.dump(gap_results, f, indent=2, default=str)
 
@@ -1098,9 +1115,8 @@ def cmd_review(args) -> None:
                     ]
                 for model_review in reviews:
                     safe_model = model_review.model.replace("/", "-").replace(":", "-")
-                    with open(
-                        os.path.join(output_dir, f"gap-{safe_model}-response.txt"),
-                        "w",
+                    with _write_artifact(
+                        output_dir, f"gap-{safe_model}-response.txt"
                     ) as f:
                         f.write(model_review.raw_response)
                 print("Gap-check re-review complete.", file=sys.stderr)
@@ -1122,12 +1138,12 @@ def cmd_review(args) -> None:
         )
         if docstring_prompt:
             print("\n=== Docstring verification ===", file=sys.stderr)
-            with open(os.path.join(output_dir, "docstring-check-prompt.txt"), "w") as f:
+            with _write_artifact(output_dir, "docstring-check-prompt.txt") as f:
                 f.write(docstring_prompt)
 
             ds_response = asyncio.run(run_model(observe_model, docstring_prompt))
-            with open(
-                os.path.join(output_dir, "docstring-check-response.txt"), "w"
+            with _write_artifact(
+                output_dir, "docstring-check-response.txt"
             ) as f:
                 f.write(ds_response)
 
@@ -1151,8 +1167,8 @@ def cmd_review(args) -> None:
                     f"Found {len(docstring_findings)} docstring issue(s)",
                     file=sys.stderr,
                 )
-                with open(
-                    os.path.join(output_dir, "docstring-findings.json"), "w"
+                with _write_artifact(
+                    output_dir, "docstring-findings.json"
                 ) as f:
                     json.dump(docstring_findings, f, indent=2)
             else:
@@ -1164,11 +1180,11 @@ def cmd_review(args) -> None:
         impact_prompt = build_belief_impact_prompt(diff_content, beliefs_content)
         if impact_prompt:
             print("\n=== Belief impact analysis ===", file=sys.stderr)
-            with open(os.path.join(output_dir, "belief-impact-prompt.txt"), "w") as f:
+            with _write_artifact(output_dir, "belief-impact-prompt.txt") as f:
                 f.write(impact_prompt)
 
             impact_response = asyncio.run(run_model(observe_model, impact_prompt))
-            with open(os.path.join(output_dir, "belief-impact-response.txt"), "w") as f:
+            with _write_artifact(output_dir, "belief-impact-response.txt") as f:
                 f.write(impact_response)
 
             try:
@@ -1192,7 +1208,7 @@ def cmd_review(args) -> None:
                     f"Found {len(belief_impacts)} belief impact(s)",
                     file=sys.stderr,
                 )
-                with open(os.path.join(output_dir, "belief-impact.json"), "w") as f:
+                with _write_artifact(output_dir, "belief-impact.json") as f:
                     json.dump(belief_impacts, f, indent=2)
             else:
                 print("No beliefs affected by this change.", file=sys.stderr)
@@ -1283,19 +1299,19 @@ def cmd_review(args) -> None:
             if v == "NEW" and impact.get("suggested_text"):
                 report += f"  - Text: {impact['suggested_text']}\n"
 
-    report_path = os.path.join(output_dir, "report.md")
+    report_path = _artifact_path(output_dir, "report.md")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(report)
     print(f"Saved report to {report_path}", file=sys.stderr)
 
     if belief_validation:
-        val_path = os.path.join(output_dir, "belief-validation.json")
+        val_path = _artifact_path(output_dir, "belief-validation.json")
         with open(val_path, "w", encoding="utf-8") as f:
             json.dump(belief_validation, f, indent=2)
         print(f"Saved belief validation to {val_path}", file=sys.stderr)
 
     if all_observations:
-        obs_path = os.path.join(output_dir, "observations.json")
+        obs_path = _artifact_path(output_dir, "observations.json")
         with open(obs_path, "w", encoding="utf-8") as f:
             json.dump(all_observations, f, indent=2, default=str)
         print(f"Saved observations to {obs_path}", file=sys.stderr)
@@ -1314,8 +1330,8 @@ def cmd_review(args) -> None:
                 for mr in result.reviews:
                     mr.summary = summary_text
                     break
-                with open(
-                    os.path.join(output_dir, "summary-response.txt"), "w"
+                with _write_artifact(
+                    output_dir, "summary-response.txt"
                 ) as f:
                     f.write(summary_response)
                 print(f"Generated summary: {summary_text[:80]}...", file=sys.stderr)
