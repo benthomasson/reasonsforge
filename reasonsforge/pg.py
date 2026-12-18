@@ -2831,8 +2831,7 @@ class PgApi:
         active_id = f"{agent_name}:active"
         inactive_id = f"{agent_name}:inactive"
 
-        self.ensure_namespace(agent_name)
-        created_premise = True
+        created_premise = self.ensure_namespace(agent_name)["created"]
 
         with self.conn.cursor() as cur:
             cur.execute(
@@ -2855,13 +2854,12 @@ class PgApi:
                     source=source_path,
                     metadata={"agent": agent_name, "role": "agent_inactive"},
                 )
-            else:
-                created_premise = False
         self.conn.commit()
 
         ordered = _topo_sort_claims(claims)
         imported = 0
         skipped = 0
+        unchanged = 0
         retract_after = []
 
         with self.conn.cursor() as cur:
@@ -2875,6 +2873,7 @@ class PgApi:
                 node_id = f"{prefix}{claim['id']}"
                 if node_id in existing:
                     skipped += 1
+                    unchanged += 1
                     continue
 
                 justs = []
@@ -2954,17 +2953,23 @@ class PgApi:
         nogoods_imported = self._import_agent_nogoods(prefix=prefix, nogoods=nogoods)
         self._touch_namespace(active_id)
 
-        return {
-            "agent": agent_name,
-            "prefix": prefix,
-            "active_node": active_id,
-            "created_premise": created_premise,
-            "claims_imported": imported,
-            "claims_skipped": skipped,
-            "claims_retracted": retracted,
-            "claims_propagated": 0,
-            "nogoods_imported": nogoods_imported,
-        }
+        from .import_agent import _agent_result
+
+        return _agent_result(
+            agent_name=agent_name,
+            prefix=prefix,
+            active_id=active_id,
+            inactive_id=inactive_id,
+            created_premise=created_premise,
+            claims_imported=imported,
+            claims_skipped=skipped,
+            claims_updated=0,
+            claims_removed=0,
+            claims_retracted=retracted,
+            claims_unchanged=unchanged,
+            claims_propagated=0,
+            nogoods_imported=nogoods_imported,
+        )
 
     def sync_agent(self, agent_name, claims, nogoods, source_path=""):
         """Sync another agent's beliefs (remote wins).
@@ -2978,8 +2983,7 @@ class PgApi:
         active_id = f"{agent_name}:active"
         inactive_id = f"{agent_name}:inactive"
 
-        self.ensure_namespace(agent_name)
-        created_premise = True
+        created_premise = self.ensure_namespace(agent_name)["created"]
 
         with self.conn.cursor() as cur:
             cur.execute(
@@ -3002,8 +3006,6 @@ class PgApi:
                     source=source_path,
                     metadata={"agent": agent_name, "role": "agent_inactive"},
                 )
-            else:
-                created_premise = False
         self.conn.commit()
 
         remote_ids = {f"{prefix}{c['id']}" for c in claims}
@@ -3312,19 +3314,23 @@ class PgApi:
         nogoods_imported = self._import_agent_nogoods(prefix=prefix, nogoods=nogoods)
         self._touch_namespace(active_id)
 
-        return {
-            "agent": agent_name,
-            "prefix": prefix,
-            "active_node": active_id,
-            "created_premise": created_premise,
-            "beliefs_added": beliefs_added,
-            "beliefs_updated": beliefs_updated,
-            "beliefs_removed": beliefs_removed,
-            "beliefs_retracted": beliefs_retracted,
-            "beliefs_unchanged": beliefs_unchanged,
-            "beliefs_propagated": 0,
-            "nogoods_imported": nogoods_imported,
-        }
+        from .import_agent import _agent_result
+
+        return _agent_result(
+            agent_name=agent_name,
+            prefix=prefix,
+            active_id=active_id,
+            inactive_id=inactive_id,
+            created_premise=created_premise,
+            claims_imported=beliefs_added,
+            claims_skipped=0,
+            claims_updated=beliefs_updated,
+            claims_removed=beliefs_removed,
+            claims_retracted=beliefs_retracted,
+            claims_unchanged=beliefs_unchanged,
+            claims_propagated=0,
+            nogoods_imported=nogoods_imported,
+        )
 
     def _import_agent_nogoods(self, prefix, nogoods):
         """Import prefixed nogoods for an agent."""

@@ -2023,7 +2023,15 @@ def import_agent(
     node 'agent_name:active'. Retracting that premise cascades OUT all
     beliefs from that agent.
 
-    Returns: {"agent": str, "claims_imported": int, "claims_skipped": int, ...}
+    Returns a dict with a fixed schema — identical for sync_agent, the
+    JSON input path, and the PostgreSQL backend:
+    {"agent": str, "prefix": str, "active_node": str, "inactive_node": str,
+     "created_premise": bool, "claims_imported": int, "claims_skipped": int,
+     "claims_updated": int, "claims_removed": int, "claims_retracted": int,
+     "claims_unchanged": int, "claims_propagated": int,
+     "nogoods_imported": int}
+    plus "beliefs_*" aliases (beliefs_added == claims_imported, ...) kept
+    for sync-style callers.
     """
     beliefs_path = Path(beliefs_file)
     if not beliefs_path.exists():
@@ -2122,7 +2130,14 @@ def sync_agent(
     Accepts beliefs.md (markdown) or network.json (JSON export) files.
     Updates existing beliefs, adds new ones, retracts removed ones.
 
-    Returns: {"agent": str, "beliefs_added": int, "beliefs_updated": int, ...}
+    Returns a dict with a fixed schema — identical for import_agent, the
+    JSON input path, and the PostgreSQL backend:
+    {"agent": str, "prefix": str, "active_node": str, "inactive_node": str,
+     "created_premise": bool, "claims_imported": int, "claims_skipped": int,
+     "claims_updated": int, "claims_removed": int, "claims_retracted": int,
+     "claims_unchanged": int, "claims_propagated": int,
+     "nogoods_imported": int}
+    plus "beliefs_*" aliases (beliefs_added == claims_imported, ...).
     """
     beliefs_path = Path(beliefs_file)
     if not beliefs_path.exists():
