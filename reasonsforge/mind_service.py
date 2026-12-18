@@ -29,13 +29,13 @@ def _resolve_config(
     return url.rstrip("/"), agent_id, api_key
 
 
-def fetch_export(url: str, agent_id: str, api_key: str) -> str:
+def fetch_export(url: str, agent_id: str, api_key: str) -> dict:
     """GET /api/agents/{agent_id}/export — download full network JSON."""
     endpoint = f"{url}/api/agents/{agent_id}/export"
     req = Request(endpoint, headers={"Authorization": f"Bearer {api_key}"})
     try:
         with urlopen(req, timeout=60) as resp:
-            return resp.read().decode("utf-8")
+            return json.loads(resp.read().decode("utf-8"))
     except HTTPError as e:
         if e.code == 401:
             raise RuntimeError("Authentication failed. Check your MIND_API_KEY.") from e
