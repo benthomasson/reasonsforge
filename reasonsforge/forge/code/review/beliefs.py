@@ -48,8 +48,10 @@ STOP_WORDS = frozenset(
     }
 )
 
-ENTRY_HEADER = re.compile(r"^### (.+)$", re.MULTILINE)
-STATUS_RE = re.compile(r"\[(\w+)\]")
+# Entry headers look like "### {id} [{STATUS}] {type}" where the id may be
+# wrapped in backticks. A bare "### " heading inside a belief body (no
+# "[STATUS]" marker) is content, not a new entry.
+ENTRY_HEADER = re.compile(r"^### (`?[^\s`]+`?) \[(\w+)\](.*)$", re.MULTILINE)
 SOURCE_LINE = re.compile(r"^- Source.*$", re.MULTILINE)
 
 
@@ -57,13 +59,16 @@ def parse_belief_entries(beliefs_content: str) -> tuple[str, list[dict]]:
     splits = ENTRY_HEADER.split(beliefs_content)
     header = splits[0]
     entries = []
-    for i in range(1, len(splits), 2):
-        raw_id_line = splits[i]
-        body = splits[i + 1] if i + 1 < len(splits) else ""
-        status_m = STATUS_RE.search(raw_id_line)
-        status = status_m.group(1) if status_m else "UNKNOWN"
-        entry_text = f"### {raw_id_line}\n{body}"
-        clean_id = re.sub(r"\s*\[.*", "", raw_id_line).strip().strip("`")
+    # With three capture groups, each match contributes
+    # (id, status, trailing type) followed by the body text before the
+    # next match.
+    for i in range(1, len(splits), 4):
+        raw_id = splits[i]
+        status = splits[i + 1]
+        trailing = splits[i + 2]
+        body = splits[i + 3] if i + 3 < len(splits) else ""
+        entry_text = f"### {raw_id} [{status}]{trailing}\n{body}"
+        clean_id = raw_id.strip().strip("`")
         claim = SOURCE_LINE.sub("", body).strip().split("\n")[0] if body.strip() else ""
         entries.append(
             {"id": clean_id, "status": status, "text": entry_text, "claim": claim}
