@@ -13,6 +13,10 @@ from .review import format_belief_for_review
 
 REVIEW_BATCH_SIZE = 15
 
+# Classifications the LLM is allowed to return. Anything else falls back to
+# "ALL" so unknown strings never reach callers.
+VALID_CLASSIFICATIONS = ("ALL", "ANY", "MIXED")
+
 REVIEW_JUSTIFICATIONS_PROMPT = """\
 You are auditing justification modes in a Truth Maintenance System (TMS).
 Each belief below was derived from its antecedents. Currently, all use
@@ -81,12 +85,18 @@ def parse_justification_review(response):
             if not isinstance(item, dict) or "id" not in item:
                 continue
             cls = item.get("classification")
+            if not isinstance(cls, str):
+                cls = "ALL"
+            else:
+                cls = cls.upper()
+            if cls not in VALID_CLASSIFICATIONS:
+                cls = "ALL"
             req = item.get("required_antecedents")
             ind = item.get("independent_antecedents")
             results.append(
                 {
                     "id": item["id"],
-                    "classification": cls.upper() if isinstance(cls, str) else "ALL",
+                    "classification": cls,
                     "required_antecedents": req if isinstance(req, list) else [],
                     "independent_antecedents": ind if isinstance(ind, list) else [],
                     "comment": item.get("comment") or "",
