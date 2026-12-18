@@ -8,6 +8,7 @@ overgeneralizations, and unsupported claims.
 
 import json
 import sys
+from collections import Counter
 
 from .llm import invoke_model
 
@@ -113,8 +114,32 @@ def parse_premise_review_response(response):
     return []
 
 
-def _process_batch(batch, nodes, source_contents, model, timeout):
-    """Process a single review batch. Returns (batch_results, error_or_None)."""
+def _reconcile_batch_results(batch, results, batch_num):
+    """Validate that returned IDs match the requested premise IDs.
+
+    Discards the whole batch when the LLM hallucinates, duplicates, or
+    omits premise IDs, since we cannot tell which claim a result describes.
+    Otherwise returns the results reordered to match the requested batch.
+    """
+    returned_ids = [result["id"] for result in results]
+    if Counter(returned_ids) != Counter(batch):
+        missing = list((Counter(batch) - Counter(returned_ids)).elements())
+        unexpected = list((Counter(returned_ids) - Counter(batch)).elements())
+        print(
+            "  WARN: batch %d returned mismatched premise IDs "
+            "(expected %d, got %d; missing=%s, unexpected=%s); discarding batch"
+            % (batch_num, len(batch), len(returned_ids), missing, unexpected),
+            file=sys.stderr,
+        )
+        return []
+    results_by_id = {}
+    for result in results:
+        results_by_id.setdefault(result["id"], []).append(result)
+    return [results_by_id[pid].pop(0) for pid in batch]
+
+
+def _process_batch(batch, batch_num, nodes, source_contents, model, timeout):
+    """Process a single review batch. Returns validated batch results."""
     premises_text = "\n\n".join(
         format_premise_for_review(
             pid,
@@ -125,7 +150,8 @@ def _process_batch(batch, nodes, source_contents, model, timeout):
     )
     prompt = REVIEW_PREMISES_PROMPT.format(premises=premises_text)
     response = invoke_model(prompt, model=model, timeout=timeout)
-    return parse_premise_review_response(response)
+    results = parse_premise_review_response(response)
+    return _reconcile_batch_results(batch, results, batch_num)
 
 
 def review_premises(
@@ -183,7 +209,13 @@ def review_premises(
         with ThreadPoolExecutor(max_workers=parallel) as executor:
             futures = {
                 executor.submit(
-                    _process_batch, batch, nodes, source_contents, model, timeout
+                    _process_batch,
+                    batch,
+                    batch_num,
+                    nodes,
+                    source_contents,
+                    model,
+                    timeout,
                 ): batch_num
                 for batch_num, batch in enumerate(batches, 1)
             }
@@ -209,7 +241,9 @@ def review_premises(
                 file=sys.stderr,
             )
             try:
-                results = _process_batch(batch, nodes, source_contents, model, timeout)
+                results = _process_batch(
+                    batch, batch_num, nodes, source_contents, model, timeout
+                )
                 all_results.extend(results)
                 if on_batch is not None:
                     on_batch(all_results)
