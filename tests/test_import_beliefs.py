@@ -281,6 +281,28 @@ project_name: imported
         assert net.nogoods[0].id == "nogood-001"
         assert net.nogoods[0].nodes == ["premise-a", "premise-b"]
 
+    def test_import_nogoods_label_forwarded(self):
+        """The label parsed from the nogood header reaches the Nogood object."""
+        net = Network()
+        result = import_into_network(net, SAMPLE_BELIEFS, SAMPLE_NOGOODS)
+        assert result["nogoods_imported"] == 2
+        assert net.nogoods[0].label == "A contradicts B"
+        assert net.nogoods[1].label == "Stale vs new"
+
+    def test_import_nogoods_label_defaults_empty(self):
+        """A nogood header without a label yields an empty label."""
+        nogoods = """\
+### nogood-001:
+- Discovered: 2026-03-15
+- Resolution: Choose one
+- Affects: premise-a, premise-b
+"""
+        net = Network()
+        import_into_network(net, SAMPLE_BELIEFS)
+        result = import_into_network(net, "", nogoods)
+        assert result["nogoods_imported"] == 1
+        assert net.nogoods[0].label == ""
+
     def test_nogoods_without_valid_nodes_skipped(self):
         """Nogoods referencing non-existent nodes are skipped."""
         bad_nogoods = """\

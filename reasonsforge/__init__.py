@@ -75,3 +75,4 @@ class Nogood:
     nodes: list[str] = field(default_factory=list)
     discovered: str = ""
     resolution: str = ""
+    label: str = ""
