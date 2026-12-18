@@ -76,15 +76,7 @@ class McpBridge:
                     if hasattr(result, "instructions") and result.instructions:
                         self._instructions = result.instructions
 
-                    tools_result = await session.list_tools()
-                    self._tools = [
-                        {
-                            "name": t.name,
-                            "description": t.description or "",
-                            "input_schema": t.inputSchema,
-                        }
-                        for t in tools_result.tools
-                    ]
+                    await self._fetch_tools()
 
                     self._shutdown = asyncio.Event()
                     self._ready.set()
@@ -92,6 +84,32 @@ class McpBridge:
                 except Exception as e:
                     self._error = e
                     self._ready.set()
+
+    async def _fetch_tools(self):
+        """Fetch the server's current tool catalog into ``self._tools``."""
+        tools_result = await self._session.list_tools()
+        self._tools = [
+            {
+                "name": t.name,
+                "description": t.description or "",
+                "input_schema": t.inputSchema,
+            }
+            for t in tools_result.tools
+        ]
+        return self._tools
+
+    def refresh_tools(self, timeout=60):
+        """Re-fetch the tool catalog so runtime tool changes become visible.
+
+        Servers may change their available tools at any time, so callers can
+        invoke this between tool rounds to pick up additions or removals.
+        Returns the refreshed tool list, or the cached catalog when no live
+        session is available (before ``connect()`` or after ``close()``).
+        """
+        if self._session is None or self._loop is None:
+            return self._tools
+        future = asyncio.run_coroutine_threadsafe(self._fetch_tools(), self._loop)
+        return future.result(timeout=timeout)
 
     def list_tools(self):
         return self._tools
