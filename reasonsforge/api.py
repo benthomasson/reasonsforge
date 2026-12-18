@@ -5152,7 +5152,10 @@ def review_beliefs(
     dry_run: bool = False,
     on_batch: Callable | None = None,
     include_out: bool = False,
+    parallel: int = 0,
     db_path: str = DEFAULT_DB,
+    pg_conninfo=None,
+    project_id=None,
 ) -> dict:
     """Review derived beliefs for validity, sufficiency, and necessity.
 
@@ -5161,12 +5164,34 @@ def review_beliefs(
     timestamps and writes review_result metadata to each reviewed node
     (unless dry_run=True).
 
+    Works with both the SQLite backend (db_path) and the PostgreSQL
+    backend (pg_conninfo + project_id).
+
     Returns: {"results": [...], "reviewed": int, "complete": bool,
               "failed": bool, "invalid": int, "insufficient": int,
               "unnecessary": int, "total_derived": int}
     """
     from .derive import _get_depth
     from .review import review_beliefs as _review
+
+    if pg_conninfo:
+        return _pg_dispatch(
+            pg_conninfo,
+            project_id,
+            "review_beliefs",
+            belief_ids=belief_ids,
+            model=model,
+            timeout=timeout,
+            min_depth=min_depth,
+            depends_on=depends_on,
+            namespace=namespace,
+            sample=sample,
+            visible_to=visible_to,
+            dry_run=dry_run,
+            on_batch=on_batch,
+            include_out=include_out,
+            parallel=parallel,
+        )
 
     result = export_network(db_path=db_path)
     nodes = result.get("nodes", {})
@@ -5235,7 +5260,12 @@ def review_beliefs(
 
     review_ids = sorted(candidates.keys())
     results = _review(
-        nodes, belief_ids=review_ids, model=model, timeout=timeout, on_batch=on_batch
+        nodes,
+        belief_ids=review_ids,
+        model=model,
+        timeout=timeout,
+        on_batch=on_batch,
+        parallel=parallel,
     )
 
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -5284,12 +5314,17 @@ def review_justifications(
     on_batch: Callable | None = None,
     parallel: int = 0,
     db_path: str = DEFAULT_DB,
+    pg_conninfo=None,
+    project_id=None,
 ) -> dict:
     """Review SL justifications for ALL vs ANY misclassification.
 
     Uses an LLM to evaluate whether each multi-antecedent SL justification
     should be conjunctive (ALL) or disjunctive (ANY). Read-only — does not
     modify the database.
+
+    Works with both the SQLite backend (db_path) and the PostgreSQL
+    backend (pg_conninfo + project_id).
 
     Returns: {"results": [...], "reviewed": int, "convert_any": int,
               "convert_mixed": int, "keep_all": int, "total_candidates": int}
@@ -5298,6 +5333,19 @@ def review_justifications(
         review_justifications as _review,
         _has_multi_antecedent_sl,
     )
+
+    if pg_conninfo:
+        return _pg_dispatch(
+            pg_conninfo,
+            project_id,
+            "review_justifications",
+            belief_ids=belief_ids,
+            model=model,
+            timeout=timeout,
+            min_antecedents=min_antecedents,
+            on_batch=on_batch,
+            parallel=parallel,
+        )
 
     result = export_network(db_path=db_path)
     nodes = result.get("nodes", {})
@@ -5346,12 +5394,17 @@ def review_premises(
     on_batch: Callable | None = None,
     parallel: int = 0,
     db_path: str = DEFAULT_DB,
+    pg_conninfo=None,
+    project_id=None,
 ) -> dict:
     """Review premises against their source material for factual accuracy.
 
     Uses an LLM to evaluate whether each premise accurately reflects what
     its source document says. Writes last_premise_reviewed and
     premise_review_result metadata to each reviewed node (unless dry_run).
+
+    Works with both the SQLite backend (db_path) and the PostgreSQL
+    backend (pg_conninfo + project_id).
 
     Returns: {"results": [...], "reviewed": int, "inaccurate": int,
               "overgeneralized": int, "total_premises": int,
@@ -5361,6 +5414,21 @@ def review_premises(
 
     from .check_stale import resolve_source_path
     from .review_premises import review_premises as _review
+
+    if pg_conninfo:
+        return _pg_dispatch(
+            pg_conninfo,
+            project_id,
+            "review_premises",
+            belief_ids=belief_ids,
+            model=model,
+            timeout=timeout,
+            sample=sample,
+            visible_to=visible_to,
+            dry_run=dry_run,
+            on_batch=on_batch,
+            parallel=parallel,
+        )
 
     result = export_network(db_path=db_path)
     nodes = result.get("nodes", {})

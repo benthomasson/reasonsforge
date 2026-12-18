@@ -216,6 +216,78 @@ def parse_review_response(response):
     return []
 
 
+def run_review_batches(
+    batches, process_batch, on_batch=None, parallel=0, item_label="items"
+):
+    """Run review batches under a uniform parallel/batch failure contract.
+
+    Shared by the belief, justification, and premise review workers so
+    all review subsystems behave identically:
+
+    - ``process_batch(batch)`` produces the results for one batch.
+    - A failed batch (LLM error, unparseable response) logs a WARN to
+      stderr and is skipped; it never aborts the remaining batches.
+    - Results are returned in requested batch order regardless of
+      completion order when ``parallel > 0``.
+    - ``on_batch`` (if given) is called after each successful batch with
+      the cumulative result list, mirroring ``review_beliefs``.
+
+    Args:
+        batches: List of batches (each a list of IDs to review).
+        process_batch: Callable(batch) -> list of result dicts.
+        on_batch: Optional callback(all_results) after each batch.
+        parallel: Number of concurrent workers (0 = sequential).
+        item_label: Word used in the per-batch progress message.
+
+    Returns: list of review result dicts in requested order.
+    """
+    all_results = []
+    total_batches = len(batches)
+
+    def _announce_complete(batch_num, results):
+        print(
+            f"  Batch {batch_num}/{total_batches} complete "
+            f"({len(results)} results)",
+            file=sys.stderr,
+        )
+
+    def _record(batch_num, results, announce=False):
+        if announce:
+            _announce_complete(batch_num, results)
+        all_results.extend(results)
+        if on_batch is not None:
+            on_batch(all_results)
+
+    if parallel > 0:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=parallel) as executor:
+            futures = {
+                batch_num: executor.submit(process_batch, batch)
+                for batch_num, batch in enumerate(batches, 1)
+            }
+            # Deterministic: process futures in batch order, not completion
+            # order, so callers can rely on the requested ordering.
+            for batch_num in sorted(futures):
+                try:
+                    _record(batch_num, futures[batch_num].result(), announce=True)
+                except Exception as e:
+                    print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
+    else:
+        for batch_num, batch in enumerate(batches, 1):
+            print(
+                f"  Reviewing batch {batch_num}/{total_batches} "
+                f"({len(batch)} {item_label})...",
+                file=sys.stderr,
+            )
+            try:
+                _record(batch_num, process_batch(batch))
+            except Exception as e:
+                print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
+
+    return all_results
+
+
 def review_beliefs(
     nodes,
     belief_ids=None,
@@ -223,6 +295,7 @@ def review_beliefs(
     timeout=300,
     batch_size=REVIEW_BATCH_SIZE,
     on_batch=None,
+    parallel=0,
 ):
     """Review derived beliefs for validity, sufficiency, and necessity.
 
@@ -233,6 +306,8 @@ def review_beliefs(
         model: LLM model to use for review.
         timeout: LLM timeout in seconds.
         batch_size: Number of beliefs per LLM call.
+        on_batch: Optional callback(all_results) after each batch.
+        parallel: Number of concurrent workers (0 = sequential).
 
     Returns: list of review result dicts.
     """
@@ -256,45 +331,35 @@ def review_beliefs(
     if not belief_ids:
         return []
 
-    all_results = []
-    total_batches = (len(belief_ids) + batch_size - 1) // batch_size
+    batches = [
+        belief_ids[i : i + batch_size] for i in range(0, len(belief_ids), batch_size)
+    ]
 
-    for i in range(0, len(belief_ids), batch_size):
-        batch = belief_ids[i : i + batch_size]
-        batch_num = i // batch_size + 1
-        print(
-            f"  Reviewing batch {batch_num}/{total_batches} ({len(batch)} beliefs)...",
-            file=sys.stderr,
-        )
-
+    def _process_batch(batch):
         beliefs_text = "\n\n".join(
             format_belief_for_review(nid, nodes) for nid in batch
         )
         prompt = REVIEW_PROMPT.format(beliefs=beliefs_text)
+        response = invoke_model(prompt, model=model, timeout=timeout)
+        results = parse_review_response(response)
+        returned_ids = [result["id"] for result in results]
+        if Counter(returned_ids) != Counter(batch):
+            missing = list((Counter(batch) - Counter(returned_ids)).elements())
+            unexpected = list((Counter(returned_ids) - Counter(batch)).elements())
+            raise ValueError(
+                "returned mismatched belief IDs (expected %d, got %d; "
+                "missing=%s, unexpected=%s)"
+                % (len(batch), len(returned_ids), missing, unexpected)
+            )
+        results_by_id = {}
+        for result in results:
+            results_by_id.setdefault(result["id"], []).append(result)
+        return [results_by_id[nid].pop(0) for nid in batch]
 
-        try:
-            response = invoke_model(prompt, model=model, timeout=timeout)
-            results = parse_review_response(response)
-            returned_ids = [result["id"] for result in results]
-            if Counter(returned_ids) != Counter(batch):
-                missing = list((Counter(batch) - Counter(returned_ids)).elements())
-                unexpected = list((Counter(returned_ids) - Counter(batch)).elements())
-                print(
-                    "  WARN: batch %d returned mismatched belief IDs "
-                    "(expected %d, got %d; missing=%s, unexpected=%s); "
-                    "discarding batch"
-                    % (batch_num, len(batch), len(returned_ids), missing, unexpected),
-                    file=sys.stderr,
-                )
-                continue
-            results_by_id = {}
-            for result in results:
-                results_by_id.setdefault(result["id"], []).append(result)
-            results = [results_by_id[nid].pop(0) for nid in batch]
-            all_results.extend(results)
-            if on_batch is not None:
-                on_batch(all_results)
-        except Exception as e:
-            print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
-
-    return all_results
+    return run_review_batches(
+        batches,
+        _process_batch,
+        on_batch=on_batch,
+        parallel=parallel,
+        item_label="beliefs",
+    )

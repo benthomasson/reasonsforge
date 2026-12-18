@@ -212,6 +212,110 @@ class TestReviewJustifications:
         assert ids == {"d1", "d2"}
         assert len(results) == 2
 
+    def test_parallel_preserves_requested_order(self):
+        """Uniform failure contract: parallel results keep batch order."""
+        nodes = {
+            "d1": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "b"]}],
+                "text": "derived 1",
+            },
+            "d2": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "c"]}],
+                "text": "derived 2",
+            },
+            "d3": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "b"]}],
+                "text": "derived 3",
+            },
+            "a": {"truth_value": "IN", "text": "A", "justifications": []},
+            "b": {"truth_value": "IN", "text": "B", "justifications": []},
+            "c": {"truth_value": "IN", "text": "C", "justifications": []},
+        }
+
+        # First batch is slowest so completion order differs from batch order.
+        def mock_invoke(prompt, model=None, timeout=None):
+            import time
+
+            if "derived 1" in prompt:
+                time.sleep(0.3)
+                return json.dumps([{"id": "d1", "classification": "ANY"}])
+            if "derived 2" in prompt:
+                return json.dumps([{"id": "d2", "classification": "ANY"}])
+            return json.dumps([{"id": "d3", "classification": "ANY"}])
+
+        with patch(
+            "reasonsforge.review_justifications.invoke_model", side_effect=mock_invoke
+        ):
+            results = review_justifications(nodes, batch_size=1, parallel=3)
+        assert [r["id"] for r in results] == ["d1", "d2", "d3"]
+
+    def test_parallel_failed_batch_is_non_fatal(self):
+        """A failing batch logs a warning and does not abort the rest."""
+        nodes = {
+            "d1": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "b"]}],
+                "text": "derived 1",
+            },
+            "d2": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "c"]}],
+                "text": "derived 2",
+            },
+            "a": {"truth_value": "IN", "text": "A", "justifications": []},
+            "b": {"truth_value": "IN", "text": "B", "justifications": []},
+            "c": {"truth_value": "IN", "text": "C", "justifications": []},
+        }
+
+        def mock_invoke(prompt, model=None, timeout=None):
+            if "derived 1" in prompt:
+                raise RuntimeError("LLM down")
+            return json.dumps([{"id": "d2", "classification": "ALL"}])
+
+        with patch(
+            "reasonsforge.review_justifications.invoke_model", side_effect=mock_invoke
+        ):
+            results = review_justifications(nodes, batch_size=1, parallel=2)
+        assert [r["id"] for r in results] == ["d2"]
+
+    def test_parallel_on_batch_receives_cumulative_results(self):
+        nodes = {
+            "d1": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "b"]}],
+                "text": "derived 1",
+            },
+            "d2": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "c"]}],
+                "text": "derived 2",
+            },
+            "a": {"truth_value": "IN", "text": "A", "justifications": []},
+            "b": {"truth_value": "IN", "text": "B", "justifications": []},
+            "c": {"truth_value": "IN", "text": "C", "justifications": []},
+        }
+
+        def mock_invoke(prompt, model=None, timeout=None):
+            if "derived 1" in prompt:
+                return json.dumps([{"id": "d1", "classification": "ANY"}])
+            return json.dumps([{"id": "d2", "classification": "ALL"}])
+
+        batches = []
+        with patch(
+            "reasonsforge.review_justifications.invoke_model", side_effect=mock_invoke
+        ):
+            review_justifications(
+                nodes,
+                batch_size=1,
+                parallel=2,
+                on_batch=lambda results: batches.append([r["id"] for r in results]),
+            )
+        assert batches == [["d1"], ["d1", "d2"]]
+
+
     def test_respects_min_antecedents(self):
         nodes = {
             "two-ant": {

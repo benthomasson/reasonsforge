@@ -1256,6 +1256,364 @@ class PgApi:
             "total": total,
         }
 
+    # ── Review maintenance (LLM) ────────────────────────────────
+
+    def review_beliefs(
+        self,
+        belief_ids=None,
+        model="claude",
+        timeout=300,
+        min_depth=None,
+        depends_on=None,
+        namespace=None,
+        sample=None,
+        visible_to=None,
+        dry_run=False,
+        on_batch=None,
+        include_out=False,
+        parallel=0,
+    ):
+        """Review derived beliefs for validity, sufficiency, and necessity.
+
+        PostgreSQL backend for reasonsforge.api.review_beliefs(). Shares
+        the LLM worker and the uniform batch failure contract with the
+        SQLite path, and persists review timestamps/metadata directly in
+        SQL.
+
+        Returns: {"results": [...], "reviewed": int, "complete": bool,
+                  "failed": bool, "invalid": int, "insufficient": int,
+                  "unnecessary": int, "total_derived": int}
+        """
+        from .api import _classify_review_result, _review_result_id
+        from .derive import _get_depth
+        from .review import review_beliefs as _review
+
+        nodes = self.export_network(visible_to=visible_to)["nodes"]
+
+        all_derived = {
+            k: v
+            for k, v in nodes.items()
+            if v.get("truth_value") == "IN"
+            and v.get("justifications")
+            and len(v["justifications"]) > 0
+        }
+        total_derived = len(all_derived)
+
+        if include_out:
+            candidates = {
+                k: v
+                for k, v in nodes.items()
+                if v.get("justifications") and len(v["justifications"]) > 0
+            }
+        else:
+            candidates = dict(all_derived)
+
+        if belief_ids:
+            candidates = {k: v for k, v in candidates.items() if k in belief_ids}
+
+        if min_depth is not None:
+            memo = {}
+            candidates = {
+                k: v
+                for k, v in candidates.items()
+                if _get_depth(k, nodes, all_derived, memo) >= min_depth
+            }
+
+        if depends_on:
+            candidates = {
+                k: v
+                for k, v in candidates.items()
+                if any(
+                    depends_on in j.get("antecedents", [])
+                    for j in v.get("justifications", [])
+                )
+            }
+
+        if namespace is not None:
+            if namespace == "":
+                candidates = {k: v for k, v in candidates.items() if ":" not in k}
+            else:
+                candidates = {
+                    k: v for k, v in candidates.items() if k.startswith(f"{namespace}:")
+                }
+
+        if sample is not None and len(candidates) > sample:
+            import random
+
+            sampled_keys = random.sample(sorted(candidates.keys()), sample)
+            candidates = {k: candidates[k] for k in sampled_keys}
+
+        review_ids = sorted(candidates.keys())
+        results = _review(
+            nodes,
+            belief_ids=review_ids,
+            model=model,
+            timeout=timeout,
+            on_batch=on_batch,
+            parallel=parallel,
+        )
+
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+        if not dry_run and results:
+            result_map = {
+                result_id: r
+                for r in results
+                if (result_id := _review_result_id(r)) is not None
+            }
+            with self.conn.cursor() as cur:
+                for nid in review_ids:
+                    if nid in result_map:
+                        self._write_review_metadata(
+                            cur, nid, now, "review_result",
+                            _classify_review_result(result_map[nid]),
+                        )
+            self.conn.commit()
+
+        invalid = sum(1 for r in results if not r.get("valid", True))
+        insufficient = sum(1 for r in results if not r.get("sufficient", True))
+        unnecessary = sum(1 for r in results if not r.get("necessary", True))
+        reviewed_ids = {
+            result_id for r in results if (result_id := _review_result_id(r)) is not None
+        }
+        complete = reviewed_ids >= set(review_ids)
+
+        return {
+            "results": results,
+            "reviewed": len(reviewed_ids),
+            "complete": complete,
+            "failed": not complete,
+            "invalid": invalid,
+            "insufficient": insufficient,
+            "unnecessary": unnecessary,
+            "total_derived": total_derived,
+            "timestamp": now,
+        }
+
+    def review_justifications(
+        self,
+        belief_ids=None,
+        model="claude",
+        timeout=300,
+        min_antecedents=2,
+        on_batch=None,
+        parallel=0,
+    ):
+        """Review SL justifications for ALL vs ANY classification.
+
+        PostgreSQL backend for reasonsforge.api.review_justifications().
+        Read-only — does not modify the database.
+
+        Returns: {"results": [...], "reviewed": int, "convert_any": int,
+                  "convert_mixed": int, "keep_all": int,
+                  "total_candidates": int}
+        """
+        from .review_justifications import (
+            review_justifications as _review,
+            _has_multi_antecedent_sl,
+        )
+
+        nodes = self.export_network()["nodes"]
+
+        candidates = {
+            nid: node
+            for nid, node in nodes.items()
+            if node.get("truth_value") == "IN"
+            and _has_multi_antecedent_sl(node, min_antecedents)
+        }
+        if belief_ids:
+            candidates = {k: v for k, v in candidates.items() if k in belief_ids}
+        total_candidates = len(candidates)
+
+        results = _review(
+            nodes,
+            belief_ids=belief_ids,
+            model=model,
+            timeout=timeout,
+            min_antecedents=min_antecedents,
+            on_batch=on_batch,
+            parallel=parallel,
+        )
+
+        convert_any = sum(1 for r in results if r.get("classification") == "ANY")
+        convert_mixed = sum(1 for r in results if r.get("classification") == "MIXED")
+        keep_all = sum(1 for r in results if r.get("classification") == "ALL")
+
+        return {
+            "results": results,
+            "reviewed": len(results),
+            "convert_any": convert_any,
+            "convert_mixed": convert_mixed,
+            "keep_all": keep_all,
+            "total_candidates": total_candidates,
+        }
+
+    def review_premises(
+        self,
+        belief_ids=None,
+        model="claude",
+        timeout=300,
+        sample=None,
+        visible_to=None,
+        dry_run=False,
+        on_batch=None,
+        parallel=0,
+    ):
+        """Review premises against their source material for accuracy.
+
+        PostgreSQL backend for reasonsforge.api.review_premises(). Sources
+        are resolved against the repos registered for this project and the
+        current working directory.
+
+        Returns: {"results": [...], "reviewed": int, "inaccurate": int,
+                  "overgeneralized": int, "total_premises": int,
+                  "skipped_no_source": int}
+        """
+        import sys
+        from pathlib import Path
+
+        from .check_stale import resolve_source_path
+        from .review_premises import review_premises as _review
+
+        exported = self.export_network(visible_to=visible_to)
+        nodes = exported["nodes"]
+        repos = exported.get("repos", {})
+        repos = {k: Path(v) if isinstance(v, str) else v for k, v in repos.items()}
+        # There is no db file for the PostgreSQL backend, so relative
+        # sources resolve against the current working directory (the same
+        # role the db directory plays on the SQLite side).
+        db_dir = Path.cwd()
+
+        all_premises = {
+            k: v
+            for k, v in nodes.items()
+            if v.get("truth_value") == "IN"
+            and (not v.get("justifications") or len(v["justifications"]) == 0)
+        }
+        total_premises = len(all_premises)
+
+        candidates = dict(all_premises)
+
+        if belief_ids:
+            candidates = {k: v for k, v in candidates.items() if k in belief_ids}
+
+        if sample is not None and len(candidates) > sample:
+            import random
+
+            sampled_keys = random.sample(sorted(candidates.keys()), sample)
+            candidates = {k: candidates[k] for k in sampled_keys}
+
+        source_contents = {}
+        review_ids = []
+        skipped = 0
+
+        for nid in sorted(candidates.keys()):
+            source = candidates[nid].get("source", "")
+            if not source:
+                skipped += 1
+                continue
+            if source not in source_contents:
+                agent = candidates[nid].get("metadata", {}).get("agent")
+                path = resolve_source_path(
+                    source, repos=repos, db_dir=db_dir, agent=agent
+                )
+                if path and path.exists():
+                    try:
+                        source_contents[source] = path.read_text()
+                    except (OSError, UnicodeDecodeError):
+                        skipped += 1
+                        continue
+                else:
+                    print(f"  SKIP {nid}: source not found: {source}", file=sys.stderr)
+                    skipped += 1
+                    continue
+            review_ids.append(nid)
+
+        results = _review(
+            nodes,
+            premise_ids=review_ids,
+            source_contents=source_contents,
+            model=model,
+            timeout=timeout,
+            on_batch=on_batch,
+            parallel=parallel,
+        )
+
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+        if not dry_run and results:
+            result_map = {r["id"]: r for r in results}
+            with self.conn.cursor() as cur:
+                for nid in review_ids:
+                    if nid in result_map:
+                        r = result_map[nid]
+                        if r.get("accurate", True) and r.get("well_scoped", True):
+                            outcome = "pass"
+                        elif not r.get("accurate", True):
+                            outcome = r.get("error_type", "inaccurate")
+                        else:
+                            outcome = "overgeneralized"
+                        self._write_premise_review_metadata(cur, nid, now, outcome)
+            self.conn.commit()
+
+        inaccurate = sum(1 for r in results if not r.get("accurate", True))
+        overgeneralized = sum(
+            1
+            for r in results
+            if r.get("accurate", True) and not r.get("well_scoped", True)
+        )
+
+        return {
+            "results": results,
+            "reviewed": len(review_ids),
+            "inaccurate": inaccurate,
+            "overgeneralized": overgeneralized,
+            "total_premises": total_premises,
+            "skipped_no_source": skipped,
+            "timestamp": now,
+        }
+
+    def _write_review_metadata(self, cur, node_id, now, key, value):
+        """Set reviewed_at/updated_at and one metadata key for a node."""
+        pid = self.project_id
+        cur.execute(
+            "SELECT metadata FROM rms_nodes WHERE id = %s AND project_id = %s",
+            (node_id, pid),
+        )
+        row = cur.fetchone()
+        if not row:
+            return
+        meta = row[0] if row[0] else {}
+        if isinstance(meta, str):
+            meta = json.loads(meta)
+        meta[key] = value
+        cur.execute(
+            "UPDATE rms_nodes SET metadata = %s, reviewed_at = %s, updated_at = %s "
+            "WHERE id = %s AND project_id = %s",
+            (json.dumps(meta), now, now, node_id, pid),
+        )
+
+    def _write_premise_review_metadata(self, cur, node_id, now, outcome):
+        """Set last_premise_reviewed and premise_review_result metadata."""
+        pid = self.project_id
+        cur.execute(
+            "SELECT metadata FROM rms_nodes WHERE id = %s AND project_id = %s",
+            (node_id, pid),
+        )
+        row = cur.fetchone()
+        if not row:
+            return
+        meta = row[0] if row[0] else {}
+        if isinstance(meta, str):
+            meta = json.loads(meta)
+        meta["last_premise_reviewed"] = now
+        meta["premise_review_result"] = outcome
+        cur.execute(
+            "UPDATE rms_nodes SET metadata = %s, updated_at = %s "
+            "WHERE id = %s AND project_id = %s",
+            (json.dumps(meta), now, node_id, pid),
+        )
+
     def list_nodes(
         self,
         status=None,

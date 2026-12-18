@@ -19,6 +19,9 @@ from reasonsforge.api import (
     add_repo,
     list_repos,
     list_negative,
+    review_beliefs,
+    review_justifications,
+    review_premises,
 )
 from reasonsforge.cli import _backend_kwargs, _require_sqlite
 from reasonsforge.pg import PgApi
@@ -736,3 +739,129 @@ class TestRepoAndNegativeCliNoLongerBlocked:
             MockPgApi.return_value.__exit__ = MagicMock(return_value=False)
             result = list_negative(pg_conninfo="postgresql://...", project_id="test")
         assert result["count"] == 0
+
+
+class TestReviewDispatch:
+    """Review maintenance APIs are portable: they dispatch to PgApi."""
+
+    def _mock_pg(self, method_name, return_value):
+        mock_pg = MagicMock()
+        getattr(mock_pg, method_name).return_value = return_value
+        patcher = patch("reasonsforge.pg.PgApi")
+        mock_pg_api = patcher.start()
+        mock_pg_api.return_value.__enter__ = MagicMock(return_value=mock_pg)
+        mock_pg_api.return_value.__exit__ = MagicMock(return_value=False)
+        return mock_pg, patcher
+
+    def test_review_beliefs_dispatches_to_pg(self):
+        mock_pg, patcher = self._mock_pg(
+            "review_beliefs",
+            {
+                "results": [],
+                "reviewed": 0,
+                "complete": True,
+                "failed": False,
+                "invalid": 0,
+                "insufficient": 0,
+                "unnecessary": 0,
+                "total_derived": 2,
+            },
+        )
+        try:
+            result = review_beliefs(
+                belief_ids=["d-1"],
+                model="gemini",
+                timeout=60,
+                parallel=2,
+                dry_run=True,
+                pg_conninfo="postgresql://...",
+                project_id="test",
+            )
+        finally:
+            patcher.stop()
+        mock_pg.review_beliefs.assert_called_once()
+        kwargs = mock_pg.review_beliefs.call_args.kwargs
+        assert kwargs["belief_ids"] == ["d-1"]
+        assert kwargs["model"] == "gemini"
+        assert kwargs["timeout"] == 60
+        assert kwargs["parallel"] == 2
+        assert kwargs["dry_run"] is True
+        assert result["total_derived"] == 2
+
+    def test_review_justifications_dispatches_to_pg(self):
+        mock_pg, patcher = self._mock_pg(
+            "review_justifications",
+            {
+                "results": [],
+                "reviewed": 0,
+                "convert_any": 0,
+                "convert_mixed": 0,
+                "keep_all": 0,
+                "total_candidates": 1,
+            },
+        )
+        try:
+            result = review_justifications(
+                belief_ids=["d-1"],
+                min_antecedents=3,
+                parallel=2,
+                pg_conninfo="postgresql://...",
+                project_id="test",
+            )
+        finally:
+            patcher.stop()
+        mock_pg.review_justifications.assert_called_once()
+        kwargs = mock_pg.review_justifications.call_args.kwargs
+        assert kwargs["belief_ids"] == ["d-1"]
+        assert kwargs["min_antecedents"] == 3
+        assert kwargs["parallel"] == 2
+        assert result["total_candidates"] == 1
+
+    def test_review_premises_dispatches_to_pg(self):
+        mock_pg, patcher = self._mock_pg(
+            "review_premises",
+            {
+                "results": [],
+                "reviewed": 0,
+                "inaccurate": 0,
+                "overgeneralized": 0,
+                "total_premises": 1,
+                "skipped_no_source": 0,
+            },
+        )
+        try:
+            result = review_premises(
+                belief_ids=["p-1"],
+                visible_to=["admin"],
+                dry_run=True,
+                pg_conninfo="postgresql://...",
+                project_id="test",
+            )
+        finally:
+            patcher.stop()
+        mock_pg.review_premises.assert_called_once()
+        kwargs = mock_pg.review_premises.call_args.kwargs
+        assert kwargs["belief_ids"] == ["p-1"]
+        assert kwargs["visible_to"] == ["admin"]
+        assert kwargs["dry_run"] is True
+        assert result["total_premises"] == 1
+
+    def test_review_apis_have_pgapi_methods(self):
+        """PgApi implements all three review maintenance methods."""
+        assert callable(getattr(PgApi, "review_beliefs", None))
+        assert callable(getattr(PgApi, "review_justifications", None))
+        assert callable(getattr(PgApi, "review_premises", None))
+
+    def test_review_cli_no_longer_blocked_with_pg(self):
+        """The review-* CLI commands no longer reject --pg."""
+        import inspect
+
+        from reasonsforge import cli
+
+        for handler in (
+            cli.cmd_review_beliefs,
+            cli.cmd_review_justifications,
+            cli.cmd_review_premises,
+        ):
+            source = inspect.getsource(handler)
+            assert "_require_sqlite" not in source, handler.__name__

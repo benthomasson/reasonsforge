@@ -1421,3 +1421,194 @@ class TestNamespaceAddJustification:
         pg_api.assert_node("ns1:b")
         result = pg_api.add_justification("b", sl="a", namespace="ns1")
         assert result["new_truth_value"] == "IN"
+
+
+class TestReviewMaintenance:
+    """PgApi review maintenance mirrors the SQLite review contracts."""
+
+    def _seed(self, pg_api):
+        pg_api.add_node("a", "Alpha premise")
+        pg_api.add_node("b", "Beta premise")
+        pg_api.add_node("derived-ab", "AB combined", sl="a,b")
+        pg_api.add_node("derived-abc", "ABC combined", sl="derived-ab,a,b")
+
+    def test_review_beliefs_writes_metadata(self, pg_api, tmp_path, monkeypatch):
+        import json
+        from unittest.mock import patch
+
+        self._seed(pg_api)
+
+        def mock_run(cmd, input=None, **kwargs):
+            prompt = input or ""
+            if "ABC combined" in prompt:
+                response = json.dumps([{"id": "derived-abc", "valid": False}])
+            else:
+                response = json.dumps([{"id": "derived-ab", "valid": True}])
+            return type(
+                "R", (), {"returncode": 0, "stdout": response, "stderr": ""}
+            )()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run),
+        ):
+            result = pg_api.review_beliefs()
+
+        assert result["reviewed"] == 2
+        assert result["invalid"] == 1
+        assert result["complete"] is True
+
+        ab = pg_api.show_node("derived-ab")
+        abc = pg_api.show_node("derived-abc")
+        assert ab["reviewed_at"]
+        assert ab["metadata"]["review_result"] == "pass"
+        assert abc["metadata"]["review_result"] == "invalid"
+
+    def test_review_beliefs_dry_run_writes_no_metadata(self, pg_api):
+        import json
+        from unittest.mock import patch
+
+        self._seed(pg_api)
+
+        mock_result = type(
+            "R",
+            (),
+            {
+                "returncode": 0,
+                "stdout": json.dumps([{"id": "derived-ab", "valid": True}]),
+                "stderr": "",
+            },
+        )()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            pg_api.review_beliefs(belief_ids=["derived-ab"], dry_run=True)
+
+        node = pg_api.show_node("derived-ab")
+        assert not node["reviewed_at"]
+        assert "review_result" not in node["metadata"]
+
+    def test_review_justifications_is_read_only(self, pg_api):
+        import json
+        from unittest.mock import patch
+
+        self._seed(pg_api)
+
+        mock_result = type(
+            "R",
+            (),
+            {
+                "returncode": 0,
+                "stdout": json.dumps([{"id": "derived-abc", "classification": "ANY"}]),
+                "stderr": "",
+            },
+        )()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            result = pg_api.review_justifications()
+
+        assert result["reviewed"] >= 1
+        assert result["convert_any"] >= 1
+        assert result["total_candidates"] >= 1
+
+        node = pg_api.show_node("derived-abc")
+        assert len(node["justifications"]) == 1
+        assert len(node["justifications"][0]["antecedents"]) == 3
+
+    def test_review_premises_writes_metadata(self, pg_api, tmp_path):
+        import json
+        from unittest.mock import patch
+
+        source_file = tmp_path / "entry.md"
+        source_file.write_text("The system uses PostgreSQL for storage.")
+        pg_api.add_node(
+            "obs-1",
+            "PostgreSQL is used for storage",
+            source=str(source_file),
+        )
+        pg_api.add_repo("entry-repo", str(tmp_path))
+
+        mock_result = type(
+            "R",
+            (),
+            {
+                "returncode": 0,
+                "stdout": json.dumps(
+                    [
+                        {
+                            "id": "obs-1",
+                            "accurate": True,
+                            "well_scoped": True,
+                            "error_type": None,
+                            "comment": "ok",
+                        }
+                    ]
+                ),
+                "stderr": "",
+            },
+        )()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            result = pg_api.review_premises()
+
+        assert result["reviewed"] == 1
+        assert result["total_premises"] == 1
+
+        node = pg_api.show_node("obs-1")
+        assert node["metadata"]["premise_review_result"] == "pass"
+        assert node["metadata"]["last_premise_reviewed"]
+
+    def test_review_premises_skips_unresolvable_source(self, pg_api):
+        pg_api.add_node("no-src", "A claim with no source")
+        result = pg_api.review_premises()
+        assert result["skipped_no_source"] == 1
+        assert result["reviewed"] == 0
+
+    def test_review_beliefs_parallel_preserves_order(self, pg_api):
+        import json
+        import time
+        from unittest.mock import patch
+
+        self._seed(pg_api)
+
+        def mock_run(cmd, input=None, **kwargs):
+            prompt = input or ""
+            if "ABC combined" in prompt:
+                return type(
+                    "R",
+                    (),
+                    {
+                        "returncode": 0,
+                        "stdout": json.dumps([{"id": "derived-abc", "valid": True}]),
+                        "stderr": "",
+                    },
+                )()
+            time.sleep(0.2)
+            return type(
+                "R",
+                (),
+                {
+                    "returncode": 0,
+                    "stdout": json.dumps([{"id": "derived-ab", "valid": True}]),
+                    "stderr": "",
+                },
+            )()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run),
+        ):
+            result = pg_api.review_beliefs(parallel=2)
+
+        assert [r["id"] for r in result["results"]] == [
+            "derived-ab",
+            "derived-abc",
+        ]

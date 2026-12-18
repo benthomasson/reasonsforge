@@ -507,6 +507,93 @@ class TestReviewBeliefs:
             results = review_beliefs(nodes, belief_ids=["derived-ab"])
         assert results == []
 
+    def test_parallel_preserves_requested_order(self):
+        """Uniform failure contract: parallel results keep batch order."""
+        import time
+
+        nodes = _make_nodes()
+
+        def mock_run(cmd, input=None, **kwargs):
+            # The derived-deep batch contains derived-deep's own text; the
+            # derived-ab batch does not (nothing references derived-deep).
+            if "Deep conclusion from AB" in (input or ""):
+                response = json.dumps([{"id": "derived-deep", "valid": False}])
+            else:
+                # Batch containing derived-ab is slowest so completion order
+                # differs from requested order.
+                time.sleep(0.3)
+                response = json.dumps([{"id": "derived-ab", "valid": True}])
+            return type(
+                "R", (), {"returncode": 0, "stdout": response, "stderr": ""}
+            )()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run),
+        ):
+            results = review_beliefs(
+                nodes,
+                belief_ids=["derived-ab", "derived-deep"],
+                batch_size=1,
+                parallel=2,
+            )
+        assert [r["id"] for r in results] == ["derived-ab", "derived-deep"]
+
+    def test_parallel_failed_batch_is_non_fatal(self):
+        """A failing batch logs a warning and does not abort the rest."""
+        nodes = _make_nodes()
+
+        def mock_run(cmd, input=None, **kwargs):
+            if "Deep conclusion from AB" in (input or ""):
+                return type(
+                    "R",
+                    (),
+                    {
+                        "returncode": 0,
+                        "stdout": json.dumps([{"id": "derived-deep", "valid": True}]),
+                        "stderr": "",
+                    },
+                )()
+            raise RuntimeError("LLM down")
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run),
+        ):
+            results = review_beliefs(
+                nodes,
+                belief_ids=["derived-ab", "derived-deep"],
+                batch_size=1,
+                parallel=2,
+            )
+        assert [r["id"] for r in results] == ["derived-deep"]
+
+    def test_parallel_on_batch_receives_cumulative_results(self):
+        nodes = _make_nodes()
+
+        def mock_run(cmd, input=None, **kwargs):
+            if "Deep conclusion from AB" in (input or ""):
+                response = json.dumps([{"id": "derived-deep", "valid": True}])
+            else:
+                response = json.dumps([{"id": "derived-ab", "valid": True}])
+            return type(
+                "R", (), {"returncode": 0, "stdout": response, "stderr": ""}
+            )()
+
+        batches = []
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run),
+        ):
+            review_beliefs(
+                nodes,
+                belief_ids=["derived-ab", "derived-deep"],
+                batch_size=1,
+                parallel=2,
+                on_batch=lambda results: batches.append([r["id"] for r in results]),
+            )
+        assert batches == [["derived-ab"], ["derived-ab", "derived-deep"]]
+
 
 class TestReviewBeliefsApi:
     @pytest.fixture
