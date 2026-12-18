@@ -6274,20 +6274,22 @@ Do NOT change files that are not related to the issue.
     if sandbox_read:
         edit_env["WORKER_BEE_SANDBOX_READ"] = ":".join(sandbox_read)
     edit_result = subprocess.run(edit_cmd, cwd=repo_dir, env=edit_env)
-    if edit_result.returncode != 0:
+    if edit_result.returncode == 2:
+        print("worker-bee completed with no edits needed.", file=sys.stderr)
+    elif edit_result.returncode != 0:
         print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
 
     # ── Step 6: Check for changes, commit, push, create PR ──
 
-    status_result = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-    )
-    changed_files = status_result.stdout.strip()
+    # Use the edited-files manifest as the primary signal — git status
+    # can pick up pytest temp dirs and other sandbox artifacts.
+    manifest_no_edits = False
+    manifest_path_check = os.path.join(repo_dir, ".worker-bee", "edited-files.json")
+    if os.path.exists(manifest_path_check):
+        with open(manifest_path_check) as mf:
+            manifest_no_edits = not json.loads(mf.read())
 
-    if not changed_files:
+    if edit_result.returncode == 2 or manifest_no_edits:
         print("No changes were made.", file=sys.stderr)
         if not dry_run:
             comment = (
@@ -6320,6 +6322,14 @@ Do NOT change files that are not related to the issue.
         else:
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
+
+    status_result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+    )
+    changed_files = status_result.stdout.strip()
 
     print(f"Changes:\n{changed_files}", file=sys.stderr)
 
