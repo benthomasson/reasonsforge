@@ -190,6 +190,219 @@ class TestReviewPremisesBatchLoop:
             results = review_premises(nodes, ["obs-1"], source_contents)
         assert results == []
 
+    def _two_premise_nodes(self):
+        return {
+            "obs-1": {"text": "Claim A", "source": "doc.md", "truth_value": "IN"},
+            "obs-2": {"text": "Claim B", "source": "doc.md", "truth_value": "IN"},
+        }
+
+    def _mock_llm(self, response):
+        return type("R", (), {"returncode": 0, "stdout": response, "stderr": ""})()
+
+    def test_discards_batch_with_hallucinated_id(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+                {
+                    "id": "invented-id",
+                    "accurate": False,
+                    "well_scoped": True,
+                    "error_type": "fabricated",
+                    "comment": "made up",
+                },
+            ]
+        )
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=self._mock_llm(llm_response)),
+        ):
+            results = review_premises(nodes, ["obs-1", "obs-2"], source_contents)
+        assert results == []
+
+    def test_discards_batch_with_duplicate_id(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+                {
+                    "id": "obs-1",
+                    "accurate": False,
+                    "well_scoped": True,
+                    "error_type": "fabricated",
+                    "comment": "made up",
+                },
+            ]
+        )
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=self._mock_llm(llm_response)),
+        ):
+            results = review_premises(nodes, ["obs-1", "obs-2"], source_contents)
+        assert results == []
+
+    def test_discards_batch_with_missing_id(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-2",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+            ]
+        )
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=self._mock_llm(llm_response)),
+        ):
+            results = review_premises(nodes, ["obs-1", "obs-2"], source_contents)
+        assert results == []
+
+    def test_accepts_complete_reordered_batch_in_requested_order(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-2",
+                    "accurate": False,
+                    "well_scoped": True,
+                    "error_type": "misread_source",
+                    "comment": "wrong",
+                },
+                {
+                    "id": "obs-1",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+            ]
+        )
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=self._mock_llm(llm_response)),
+        ):
+            results = review_premises(nodes, ["obs-1", "obs-2"], source_contents)
+        assert [r["id"] for r in results] == ["obs-1", "obs-2"]
+        assert [r["accurate"] for r in results] == [True, False]
+
+    def test_mismatched_batch_does_not_block_later_batch(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        responses = [
+            json.dumps(
+                [
+                    {
+                        "id": "invented-id",
+                        "accurate": True,
+                        "well_scoped": True,
+                        "error_type": None,
+                        "comment": "hallucinated",
+                    }
+                ]
+            ),
+            json.dumps(
+                [
+                    {
+                        "id": "obs-2",
+                        "accurate": True,
+                        "well_scoped": True,
+                        "error_type": None,
+                        "comment": "ok",
+                    }
+                ]
+            ),
+        ]
+        mock_results = [self._mock_llm(r) for r in responses]
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_results),
+        ):
+            results = review_premises(
+                nodes, ["obs-1", "obs-2"], source_contents, batch_size=1
+            )
+        assert [r["id"] for r in results] == ["obs-2"]
+
+    def test_parallel_path_discards_hallucinated_id(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+                {
+                    "id": "invented-id",
+                    "accurate": False,
+                    "well_scoped": True,
+                    "error_type": "fabricated",
+                    "comment": "made up",
+                },
+            ]
+        )
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=self._mock_llm(llm_response)),
+        ):
+            results = review_premises(
+                nodes, ["obs-1", "obs-2"], source_contents, parallel=1
+            )
+        assert results == []
+
+    def test_parallel_path_accepts_matching_ids(self):
+        nodes = self._two_premise_nodes()
+        source_contents = {"doc.md": "Content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+                {
+                    "id": "obs-2",
+                    "accurate": False,
+                    "well_scoped": True,
+                    "error_type": "misread_source",
+                    "comment": "wrong",
+                },
+            ]
+        )
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=self._mock_llm(llm_response)),
+        ):
+            results = review_premises(
+                nodes, ["obs-1", "obs-2"], source_contents, parallel=1
+            )
+        assert [r["id"] for r in results] == ["obs-1", "obs-2"]
+        assert [r["accurate"] for r in results] == [True, False]
+
 
 class TestApiReviewPremises:
     @pytest.fixture
