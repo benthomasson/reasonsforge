@@ -18,6 +18,17 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import PROJECT_DIR
+from ..commands_common import (
+    REASONS_DB,
+    create_entry,
+    enqueue_topics,
+    get_db_path,
+    get_domain_dir,
+    load_config,
+    parse_beliefs_from_response,
+    report_beliefs,
+    save_config,
+)
 from .git_utils import (
     commits_since_checkpoint,
     extract_symbol,
@@ -61,7 +72,6 @@ from .topics import (
     add_topics,
     load_queue,
     mark_failed,
-    parse_topics_from_response,
     pending_count,
     pop_batch,
     pop_next,
@@ -69,26 +79,22 @@ from .topics import (
     save_queue,
     skip_topic,
 )
-
-REASONS_DB = "reasons.db"
+from . import topics as topics_module
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+# The helpers below bind the shared implementations in
+# ``reasonsforge.forge.commands_common`` to this domain's directory constant.
 
 
 def _load_config() -> dict | None:
-    config_path = Path.cwd() / PROJECT_DIR / "config.json"
-    if config_path.is_file():
-        return json.loads(config_path.read_text())
-    return None
+    return load_config(PROJECT_DIR)
 
 
 def _save_config(config: dict) -> None:
-    config_dir = Path.cwd() / PROJECT_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.json").write_text(json.dumps(config, indent=2))
+    save_config(config, PROJECT_DIR)
 
 
 def _get_repo(args) -> str:
@@ -102,15 +108,11 @@ def _get_repo(args) -> str:
 
 def _get_db_path(args) -> str:
     """Resolve the reasons DB path: top-level --db > subcommand --output > default."""
-    db = getattr(args, "db", None)
-    if db:
-        return db
-    return getattr(args, "output", REASONS_DB)
+    return get_db_path(args)
 
 
 def _get_project_dir(args) -> str:
-    db_path = os.path.abspath(_get_db_path(args))
-    return os.path.join(os.path.dirname(db_path), PROJECT_DIR)
+    return get_domain_dir(args, PROJECT_DIR)
 
 
 def _get_db_dir(args) -> str:
@@ -160,53 +162,19 @@ def _sanitize_path_for_filename(path: str) -> str:
 
 def _create_entry(topic: str, title: str, content: str, model: str = "") -> Path | None:
     """Write an entry file directly (replaces subprocess call to entry CLI)."""
-    from ..utils import unique_path
-
-    today = date.today()
-    summary_dir = (
-        Path("summaries") / str(today.year) / f"{today.month:02d}" / f"{today.day:02d}"
-    )
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    entry_path = unique_path(summary_dir / f"{topic}.md")
-    parts = []
-    if model:
-        parts.append(f'---\nmodel: "{model}"\ndate: {today.isoformat()}\n---\n\n')
-    parts.append(f"# {title}\n\n{content}\n")
-    entry_path.write_text("".join(parts))
-    print(f"Entry: {entry_path}", file=sys.stderr)
-    return entry_path
+    return create_entry(topic, title, content, model=model, timestamped=False)
 
 
 def _enqueue_topics(response: str, source: str, project_dir: str | None = None) -> None:
-    new_topics = parse_topics_from_response(response, source=source)
-    if new_topics:
-        added = add_topics(new_topics, project_dir)
-        if added:
-            total = pending_count(project_dir)
-            print(f"Queued {added} new topic(s) ({total} pending)", file=sys.stderr)
+    enqueue_topics(response, source, project_dir, topics_module)
 
 
 def _parse_beliefs_from_response(response: str) -> list[dict]:
-    section_match = re.search(
-        r"#+\s*Beliefs?\s*\n(.*?)(?=\n#|\Z)",
-        response,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not section_match:
-        return []
-    beliefs = []
-    pattern = re.compile(r"^[-*]\s+`([^`]+)`\s*(?:—|-|:)\s*(.+)$", re.MULTILINE)
-    for match in pattern.finditer(section_match.group(1)):
-        beliefs.append({"id": match.group(1), "text": match.group(2).strip()})
-    return beliefs
+    return parse_beliefs_from_response(response)
 
 
 def _report_beliefs(response: str) -> None:
-    beliefs = _parse_beliefs_from_response(response)
-    if beliefs:
-        print(f"Surfaced {len(beliefs)} belief(s):", file=sys.stderr)
-        for b in beliefs[:5]:
-            print(f"  {b['id']}: {b['text'][:80]}", file=sys.stderr)
+    report_beliefs(response)
 
 
 def _find_project_config(repo_path: str) -> tuple[str | None, str | None]:
