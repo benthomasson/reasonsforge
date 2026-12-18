@@ -151,7 +151,40 @@ class TestHasMultiAntecedentSl:
 
 
 class TestReviewJustifications:
-    def test_filters_to_multi_antecedent(self):
+    def test_reviews_single_and_multi_antecedent_by_default(self):
+        nodes = {
+            "single": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a"]}],
+                "text": "single",
+            },
+            "multi": {
+                "truth_value": "IN",
+                "justifications": [{"type": "SL", "antecedents": ["a", "b"]}],
+                "text": "multi",
+            },
+            "premise": {
+                "truth_value": "IN",
+                "justifications": [],
+                "text": "premise",
+            },
+            "a": {"truth_value": "IN", "text": "A", "justifications": []},
+            "b": {"truth_value": "IN", "text": "B", "justifications": []},
+        }
+        mock_response = json.dumps(
+            [
+                {"id": "single", "classification": "ALL", "comment": "one antecedent"},
+                {"id": "multi", "classification": "ANY", "comment": "independent"},
+            ]
+        )
+        with patch(
+            "reasonsforge.review_justifications.invoke_model",
+            return_value=mock_response,
+        ):
+            results = review_justifications(nodes)
+        assert {r["id"] for r in results} == {"single", "multi"}
+
+    def test_respects_min_antecedents_2(self):
         nodes = {
             "single": {
                 "truth_value": "IN",
@@ -178,7 +211,7 @@ class TestReviewJustifications:
             "reasonsforge.review_justifications.invoke_model",
             return_value=mock_response,
         ):
-            results = review_justifications(nodes)
+            results = review_justifications(nodes, min_antecedents=2)
         assert len(results) == 1
         assert results[0]["id"] == "multi"
 
@@ -271,6 +304,37 @@ class TestApiReviewJustifications:
                 belief_ids=["derived-1"], db_path=network_db
             )
         assert result["reviewed"] == 1
+
+    def test_includes_single_antecedent_by_default(self, network_db):
+        mock_response = json.dumps(
+            [
+                {"id": "single-ant", "classification": "ALL", "comment": "single"},
+            ]
+        )
+        with patch(
+            "reasonsforge.review_justifications.invoke_model",
+            return_value=mock_response,
+        ):
+            result = api.review_justifications(
+                belief_ids=["single-ant"], db_path=network_db
+            )
+        assert result["reviewed"] == 1
+        assert result["keep_all"] == 1
+
+    def test_total_candidates_counts_single_antecedent(self, network_db):
+        mock_response = json.dumps(
+            [
+                {"id": "derived-1", "classification": "ANY"},
+                {"id": "derived-2", "classification": "ALL"},
+                {"id": "single-ant", "classification": "ALL"},
+            ]
+        )
+        with patch(
+            "reasonsforge.review_justifications.invoke_model",
+            return_value=mock_response,
+        ):
+            result = api.review_justifications(db_path=network_db)
+        assert result["total_candidates"] == 3
 
     def test_does_not_modify_db(self, network_db):
         mock_response = json.dumps(

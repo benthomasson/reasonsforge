@@ -5280,14 +5280,14 @@ def review_justifications(
     belief_ids: list[str] | None = None,
     model: str = "claude",
     timeout: int = 300,
-    min_antecedents: int = 2,
+    min_antecedents: int = 1,
     on_batch: Callable | None = None,
     parallel: int = 0,
     db_path: str = DEFAULT_DB,
 ) -> dict:
     """Review SL justifications for ALL vs ANY misclassification.
 
-    Uses an LLM to evaluate whether each multi-antecedent SL justification
+    Uses an LLM to evaluate whether each SL justification
     should be conjunctive (ALL) or disjunctive (ANY). Read-only — does not
     modify the database.
 

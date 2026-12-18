@@ -1,6 +1,6 @@
 """Review SL justifications for ALL vs ANY misclassification.
 
-Scans derived beliefs with multi-antecedent SL justifications and asks
+Scans derived beliefs with SL justifications and asks
 an LLM whether each should be ALL (conjunctive) or ANY (disjunctive).
 Reports candidates for conversion but does not modify the database.
 """
@@ -114,7 +114,7 @@ def review_justifications(
     model="claude",
     timeout=300,
     batch_size=REVIEW_BATCH_SIZE,
-    min_antecedents=2,
+    min_antecedents=1,
     on_batch=None,
     parallel=0,
 ):
@@ -126,7 +126,8 @@ def review_justifications(
         model: LLM model to use.
         timeout: LLM timeout in seconds.
         batch_size: Number of beliefs per LLM call.
-        min_antecedents: Only review justifications with at least this many antecedents.
+        min_antecedents: Only review justifications with at least this many antecedents
+            (default 1, so single-antecedent SL justifications are included).
         on_batch: Optional callback after each batch.
 
     Returns: list of review result dicts.
