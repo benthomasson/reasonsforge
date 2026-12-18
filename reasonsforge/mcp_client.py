@@ -113,7 +113,10 @@ class McpBridge:
                 parts.append(content.text)
             else:
                 parts.append(str(content))
-        return "\n".join(parts)
+        text = "\n".join(parts)
+        if getattr(result, "isError", False):
+            return f"Error calling {name}: {text}"
+        return text
 
     def close(self):
         if self._loop and self._shutdown:
