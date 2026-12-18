@@ -280,6 +280,81 @@ class TestVisibleTo:
         assert "pub" in data["nodes"]
         assert "fin" not in data["nodes"]
 
+    def test_export_network_prunes_nodes_referencing_hidden_antecedent(self, db_path):
+        """Issue #66: a visible node must not dangle a hidden reference.
+
+        "derived" is tagged public but its SL justification references the
+        finance-tagged "secret" (added after creation so tag inheritance does
+        not hide it). Without transitive closure the export emits "derived"
+        with a justification pointing at a node missing from the export.
+        """
+        api.add_node("secret", "Secret premise", access_tags=["finance"], db_path=db_path)
+        api.add_node("derived", "Derived from secret", access_tags=["public"], db_path=db_path)
+        api.add_justification("derived", sl="secret", db_path=db_path)
+
+        data = api.export_network(visible_to=["public"], db_path=db_path)
+        assert "derived" not in data["nodes"]
+        assert "secret" not in data["nodes"]
+
+        # With full access both nodes are emitted and all references resolve.
+        data_all = api.export_network(visible_to=["finance", "public"], db_path=db_path)
+        assert {"secret", "derived"} <= set(data_all["nodes"])
+        for ndata in data_all["nodes"].values():
+            for j in ndata["justifications"]:
+                for ref in j["antecedents"] + j["outlist"]:
+                    assert ref in data_all["nodes"]
+
+    def test_export_network_closure_is_transitive(self, db_path):
+        """Pruning cascades: c -> b -> a with a hidden removes b and c."""
+        api.add_node("a", "Hidden premise", access_tags=["finance"], db_path=db_path)
+        api.add_node("b", "Mid", access_tags=["public"], db_path=db_path)
+        api.add_justification("b", sl="a", db_path=db_path)
+        api.add_node("c", "Top", access_tags=["public"], db_path=db_path)
+        api.add_justification("c", sl="b", db_path=db_path)
+
+        data = api.export_network(visible_to=["public"], db_path=db_path)
+        # "b" references hidden "a", so "b" goes; "c" then references the
+        # removed "b", so it must go too — the fixpoint is transitively closed.
+        assert set(data["nodes"]) == set()
+
+        data_all = api.export_network(visible_to=["finance", "public"], db_path=db_path)
+        assert {"a", "b", "c"} <= set(data_all["nodes"])
+
+    def test_export_network_prunes_outlist_reference_to_hidden_node(self, db_path):
+        """Outlist (supersession/defeater) references are covered too."""
+        api.add_node("old", "Old", access_tags=["public"], db_path=db_path)
+        api.add_node("new", "New", access_tags=["secret"], db_path=db_path)
+        api.add_justification("old", unless="new", db_path=db_path)
+
+        data = api.export_network(visible_to=["public"], db_path=db_path)
+        assert "old" not in data["nodes"]
+
+        data_all = api.export_network(visible_to=["secret", "public"], db_path=db_path)
+        assert {"old", "new"} <= set(data_all["nodes"])
+
+    def test_export_network_prunes_nodes_referencing_missing_ids(self, db_path):
+        """Issue #66: references to node IDs that don't exist at all."""
+        api.add_node("pub", "Public", db_path=db_path)
+        api.add_node("ghost-referencing", "Points at nothing", db_path=db_path)
+        api.add_justification(
+            "ghost-referencing", sl="does-not-exist", db_path=db_path
+        )
+
+        data = api.export_network(visible_to=["public"], db_path=db_path)
+        assert "ghost-referencing" not in data["nodes"]
+        assert "pub" in data["nodes"]
+
+    def test_export_network_no_filter_keeps_dangling_references(self, db_path):
+        """Unfiltered exports are unchanged — the network tolerates dangling refs."""
+        api.add_node("a", "References nothing", db_path=db_path)
+        api.add_justification("a", sl="does-not-exist", db_path=db_path)
+
+        data = api.export_network(db_path=db_path)
+        assert "a" in data["nodes"]
+        assert data["nodes"]["a"]["justifications"][0]["antecedents"] == [
+            "does-not-exist"
+        ]
+
     def test_export_network_filters_nogoods(self, db_path):
         api.add_node("pub", "Public", db_path=db_path)
         api.add_node("fin", "Finance", access_tags=["finance"], db_path=db_path)
