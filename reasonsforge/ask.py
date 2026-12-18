@@ -801,6 +801,29 @@ def _execute_elevate_tool(tool_name, tool_arg, db_path):
 
 MAX_ELEVATE_ROUNDS = 10
 
+_ELEVATE_TOOLS = [
+    {
+        "name": "search_beliefs",
+        "description": "Search beliefs by keyword query. Returns matching beliefs.",
+        "parameters": {"query": "string"},
+    },
+    {
+        "name": "list_beliefs",
+        "description": "List beliefs whose ID matches a prefix or contains a relational pattern (e.g. 'auth-' for prefix, '-requires-' for relational).",
+        "parameters": {"pattern": "string (ID prefix or relational pattern)"},
+    },
+    {
+        "name": "get_belief",
+        "description": "Get a specific belief by exact ID with its justification chain.",
+        "parameters": {"belief_id": "string (exact belief ID)"},
+    },
+    {
+        "name": "elevate_question",
+        "description": "Submit the final elevated expert-quality question. Call this when you have gathered enough domain knowledge.",
+        "parameters": {"question": "string (the complete elevated question)"},
+    },
+]
+
 
 def elevate_prompt(
     question,
@@ -813,6 +836,11 @@ def elevate_prompt(
 
     Returns (elevated_question, search_count) or (original_question, 0) on failure.
     """
+    from .tool_call_result import tools_to_openai_schema
+
+    use_native = model.startswith("openai:")
+    native_tools = tools_to_openai_schema(_ELEVATE_TOOLS) if use_native else None
+
     user_msg = ELEVATE_USER.format(question=question)
     transcript = f"{ELEVATE_SYSTEM}\n\n{user_msg}"
 
@@ -821,10 +849,52 @@ def elevate_prompt(
         print(f"Elevate round {round_num}...", file=sys.stderr)
 
         try:
-            response = invoke_model(transcript, model=model, timeout=timeout)
+            if use_native:
+                tc_result, _raw = invoke_model_with_tools(
+                    transcript, native_tools, model=model, timeout=timeout,
+                )
+                response = tc_result.text
+                native_calls = tc_result.tool_calls
+            else:
+                response = invoke_model(transcript, model=model, timeout=timeout)
+                native_calls = []
         except (subprocess.TimeoutExpired, Exception) as e:
             print(f"  Elevate LLM error: {e}", file=sys.stderr)
             break
+
+        if use_native and native_calls:
+            for tc in native_calls:
+                if tc.name == "elevate_question":
+                    elevated = tc.arguments.get("question", "")
+                    if elevated.strip():
+                        print(
+                            f"Elevated in {round_num} round(s), {total_searches} search(es)",
+                            file=sys.stderr,
+                        )
+                        return elevated.strip(), total_searches
+
+            transcript += f"\n\nAssistant: {response}\n\n"
+            for tc in native_calls:
+                if tc.name == "elevate_question":
+                    continue
+                tool_name = {
+                    "search_beliefs": "search",
+                    "list_beliefs": "list",
+                    "get_belief": "get",
+                }.get(tc.name)
+                tool_arg = (
+                    tc.arguments.get("query")
+                    or tc.arguments.get("pattern")
+                    or tc.arguments.get("belief_id", "")
+                )
+                if tool_name:
+                    print(f"  {tool_name}({tool_arg})", file=sys.stderr)
+                    result = _execute_elevate_tool(tool_name, tool_arg, db_path)
+                    transcript += (
+                        f'Result of {tool_name}("{tool_arg}"):\n```\n{result}\n```\n\n'
+                    )
+                    total_searches += 1
+            continue
 
         elevated = _extract_elevated(response)
         if elevated:
