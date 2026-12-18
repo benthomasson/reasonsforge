@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from . import api
-from .llm import invoke_model
+from .llm import invoke_model, invoke_model_with_tools
 
 _CITE_RULE = "- Cite belief IDs in [brackets] when referencing specific beliefs."
 _CITE_RULE_NATURAL = "- Do not cite belief IDs. Answer in plain natural language."
@@ -383,6 +383,33 @@ def _build_tools_section(mcp_servers):
     return "\n".join(lines)
 
 
+_SEARCH_BELIEFS_TOOL = {
+    "name": "search_beliefs",
+    "description": "Search the belief network for beliefs matching keywords. Returns up to 10 matches with IDs and text.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "search terms"},
+        },
+        "required": ["query"],
+    },
+}
+
+
+def _build_native_tools(mcp_servers=None):
+    """Build tool schemas for native function calling."""
+    tools = [_SEARCH_BELIEFS_TOOL]
+    if mcp_servers:
+        for bridge in mcp_servers:
+            for tool in bridge.list_tools():
+                tools.append({
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("input_schema", {}),
+                })
+    return tools
+
+
 def _build_mcp_instructions(mcp_servers):
     """Collect server instructions from all MCP servers."""
     parts = []
@@ -513,6 +540,8 @@ def ask(
     mcp_instructions = ""
     mcp_tool_map = {}
     max_iters = MAX_ITERATIONS
+    use_native = model.startswith("openai:")
+    native_tools = None
 
     if mcp_servers:
         tools_section = _build_tools_section(mcp_servers)
@@ -522,11 +551,15 @@ def ask(
                 mcp_tool_map[tool["name"]] = bridge
         max_iters = max(MAX_ITERATIONS, 5)
 
+    if use_native:
+        native_tools = _build_native_tools(mcp_servers)
+
     tool_history = []
 
     for iteration in range(max_iters):
         ctx = _full_context()
-        if iteration == max_iters - 1:
+        is_final = iteration == max_iters - 1
+        if is_final:
             prompt = build_final_prompt(question, ctx, tool_history, natural=natural)
         else:
             prompt = build_ask_prompt(
@@ -534,14 +567,26 @@ def ask(
                 ctx,
                 tool_history,
                 natural=natural,
-                tools_section=tools_section,
-                mcp_instructions=mcp_instructions,
+                tools_section=None if use_native else tools_section,
+                mcp_instructions=mcp_instructions if not use_native else "",
             )
 
         print(f"Synthesizing (round {iteration + 1}/{max_iters})...", file=sys.stderr)
 
         try:
-            response = invoke_model(prompt, model=model, timeout=timeout)
+            if use_native and not is_final:
+                tc_result, _raw = invoke_model_with_tools(
+                    prompt, native_tools, model=model, timeout=timeout,
+                )
+                response_text = tc_result.text
+                if tc_result.has_tool_calls:
+                    tc = tc_result.tool_calls[0]
+                    tool_call = {"tool": tc.name, **tc.arguments}
+                else:
+                    tool_call = None
+            else:
+                response_text = invoke_model(prompt, model=model, timeout=timeout)
+                tool_call = extract_tool_call(response_text)
         except subprocess.TimeoutExpired:
             print(f"LLM timed out after {timeout}s", file=sys.stderr)
             return _beliefs_or_no_match(ctx)
@@ -549,10 +594,8 @@ def ask(
             print(f"LLM error: {e}", file=sys.stderr)
             return _beliefs_or_no_match(ctx)
 
-        tool_call = extract_tool_call(response)
-
         if tool_call is None:
-            return response.strip()
+            return response_text.strip()
 
         tool_name = tool_call.get("tool")
 
@@ -588,23 +631,23 @@ def ask(
                 }
             )
         else:
-            return response.strip()
+            return response_text.strip()
 
-        if iteration == max_iters - 1:
+        if is_final:
             print("Synthesizing (final)...", file=sys.stderr)
             ctx = _full_context()
             prompt = build_final_prompt(question, ctx, tool_history, natural=natural)
             try:
-                response = invoke_model(prompt, model=model, timeout=timeout)
+                response_text = invoke_model(prompt, model=model, timeout=timeout)
             except subprocess.TimeoutExpired:
                 print(f"LLM timed out after {timeout}s", file=sys.stderr)
                 return _beliefs_or_no_match(ctx)
             except Exception as e:
                 print(f"LLM error: {e}", file=sys.stderr)
                 return _beliefs_or_no_match(ctx)
-            if extract_tool_call(response):
+            if extract_tool_call(response_text):
                 return _beliefs_or_no_match(ctx)
-            return response.strip()
+            return response_text.strip()
 
     return _beliefs_or_no_match(beliefs_context)
 
