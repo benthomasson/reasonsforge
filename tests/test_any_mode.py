@@ -220,3 +220,63 @@ class TestRestorationHints:
         assert len(hints) == 1
         # Only c survives (a retracted, b cascaded OUT)
         assert hints[0]["surviving_premises"] == ["c"]
+
+    def test_hint_from_later_multi_antecedent_justification(self, db):
+        """#76 — all multi-antecedent SL justifications are examined.
+
+        The first justification has no surviving premises (and produced
+        no hint), but the second has surviving premises and must still
+        yield a hint. The second justification is invalid only via its
+        outlist, which is why x goes OUT despite surviving antecedents.
+        """
+        api.add_node("a", "A", db_path=db)
+        api.add_node("b", "B", sl="a", db_path=db)
+        api.add_node("c", "C", db_path=db)
+        api.add_node("d", "D", db_path=db)
+        api.add_node("e", "E", db_path=db)  # IN premise gating x's outlist
+        api.add_node("x", "Conclusion", sl="a,b", db_path=db)
+        api.add_justification("x", sl="c,d", unless="e", db_path=db)
+
+        # Retracting a cascades b OUT; the first justification has no
+        # surviving premises, but the second (c,d) still has both IN.
+        result = api.retract_node("a", db_path=db)
+
+        assert "x" in result["went_out"]
+        hints = [h for h in result["restoration_hints"] if h["node_id"] == "x"]
+        assert len(hints) == 1
+        assert hints[0]["all_premises"] == ["c", "d"]
+        assert hints[0]["surviving_premises"] == ["c", "d"]
+
+    def test_hint_per_multi_antecedent_justification(self, db):
+        """#76 — a hint is emitted for each multi-antecedent SL with survivors."""
+        api.add_node("a", "A", db_path=db)
+        api.add_node("b", "B", db_path=db)
+        api.add_node("c", "C", db_path=db)
+        api.add_node("d", "D", sl="a", db_path=db)
+        api.add_node("x", "Conclusion", sl="a,b", db_path=db)
+        api.add_justification("x", sl="c,d", db_path=db)
+
+        # Retracting a cascades d OUT; both justifications lose a premise
+        # but each keeps a survivor (b and c respectively)
+        result = api.retract_node("a", db_path=db)
+
+        hints = [h for h in result["restoration_hints"] if h["node_id"] == "x"]
+        assert len(hints) == 2
+        assert hints[0]["all_premises"] == ["a", "b"]
+        assert hints[0]["surviving_premises"] == ["b"]
+        assert hints[1]["all_premises"] == ["c", "d"]
+        assert hints[1]["surviving_premises"] == ["c"]
+
+    def test_no_hint_when_later_justification_also_dead(self, db):
+        """#76 — no hint when no multi-antecedent SL has surviving premises."""
+        api.add_node("a", "A", db_path=db)
+        api.add_node("b", "B", sl="a", db_path=db)
+        api.add_node("c", "C", sl="a", db_path=db)
+        api.add_node("x", "Conclusion", sl="a,b", db_path=db)
+        api.add_justification("x", sl="a,c", db_path=db)
+
+        # Retracting a cascades b and c OUT — no surviving premises anywhere
+        result = api.retract_node("a", db_path=db)
+
+        hints = [h for h in result["restoration_hints"] if h["node_id"] == "x"]
+        assert len(hints) == 0
