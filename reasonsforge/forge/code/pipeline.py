@@ -153,39 +153,73 @@ def _review_file_path(project_dir):
     return os.path.join(project_dir, "last-review-beliefs.json")
 
 
+def _write_review_report(review_path, payload):
+    """Atomically persist the review report for the repair step.
+
+    Writes to a temporary file in the same directory and renames it into
+    place, so a crash mid-write can never leave a truncated JSON file for
+    the repair step to consume.
+    """
+    os.makedirs(os.path.dirname(review_path) or ".", exist_ok=True)
+    tmp_path = f"{review_path}.tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(payload, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, review_path)
+
+
 def _run_review_beliefs(
     db_path, model, project_dir, errors, report=None, step_key="review-beliefs"
 ):
-    """Review derived beliefs for validity; persist results for repair."""
+    """Review derived beliefs for validity; persist results for repair.
+
+    The persisted report always carries ``complete``/``failed`` flags so the
+    repair step can refuse a partial or failed review instead of silently
+    treating it as certified repair input.
+    """
     from reasonsforge.api import review_beliefs
 
     print("\n=== Review beliefs ===\n", file=sys.stderr)
     if report:
         report.start_step(step_key)
     review_path = _review_file_path(project_dir)
-    if os.path.isfile(review_path):
-        os.remove(review_path)
     t0 = time.monotonic()
+    result = None
     try:
         result = review_beliefs(
             model=model,
             db_path=db_path,
         )
+        payload = dict(result)
+        payload.setdefault("complete", False)
+        payload["failed"] = bool(payload.get("failed", not payload.get("complete")))
+        _write_review_report(review_path, payload)
         reviewed = result.get("reviewed", 0)
         invalid = result.get("invalid", 0)
         detail = f"reviewed {reviewed}, {invalid} invalid"
         print(
             f"  Reviewed {reviewed} derived beliefs, {invalid} invalid", file=sys.stderr
         )
-        os.makedirs(project_dir, exist_ok=True)
-        with open(review_path, "w") as f:
-            json.dump(result, f, indent=2)
+        if not result.get("complete"):
+            errors.append("review-beliefs: review incomplete")
+            print(
+                "WARN: review-beliefs incomplete; report marked not certified",
+                file=sys.stderr,
+            )
         if report:
             report.complete_step(
                 detail, duration_seconds=round(time.monotonic() - t0, 2)
             )
     except KeyboardInterrupt:
         print("\n  Ending review early", file=sys.stderr)
+        errors.append("review-beliefs: interrupted")
+        if result is not None:
+            payload = dict(result)
+            payload["complete"] = False
+            payload["failed"] = True
+            payload.setdefault("results", [])
+            _write_review_report(review_path, payload)
         if report:
             report.complete_step(
                 "ended early", duration_seconds=round(time.monotonic() - t0, 2)
@@ -198,33 +232,46 @@ def _run_review_beliefs(
 
 
 def _run_repair(db_path, model, project_dir, errors, report=None, step_key="repair"):
-    """Repair invalid beliefs using the persisted review-beliefs report."""
+    """Repair invalid beliefs using the persisted review-beliefs report.
+
+    Refuses to repair from a report that is missing, unreadable, or that
+    records an incomplete/failed review — a failed review is not valid
+    repair input.
+    """
     from reasonsforge.api import repair
 
     review_path = _review_file_path(project_dir)
     if not os.path.isfile(review_path):
         print("\n=== Repair beliefs ===\n", file=sys.stderr)
         print("  No review-beliefs report found, skipping", file=sys.stderr)
+        errors.append("repair: no review-beliefs report to repair from")
         if report:
             report.start_step(step_key)
-            report.complete_step("skipped — no review report")
+            report.fail_step("no review report")
         return
 
     try:
         with open(review_path) as f:
             review_result = json.load(f)
+        if not isinstance(review_result, dict):
+            raise ValueError("review report is not a JSON object")
+        if review_result.get("failed") or review_result.get("complete") is False:
+            raise ValueError(
+                "review report is incomplete (failed review) — not repair input"
+            )
         invalid_ids = [
             r.get("belief_id") or r.get("id")
             for r in review_result.get("results", [])
             if not r.get("valid", True)
         ]
         invalid_ids = [i for i in invalid_ids if i]
-    except (json.JSONDecodeError, ValueError, OSError, TypeError, AttributeError):
+    except (json.JSONDecodeError, ValueError, OSError, TypeError, AttributeError) as e:
         print("\n=== Repair beliefs ===\n", file=sys.stderr)
-        print("  Could not read review-beliefs report, skipping", file=sys.stderr)
+        print(f"  Could not use review-beliefs report: {e}", file=sys.stderr)
+        errors.append(f"repair: unusable review-beliefs report: {e}")
         if report:
             report.start_step(step_key)
-            report.complete_step("skipped — corrupt review report")
+            report.fail_step(f"unusable review report: {e}")
         return
 
     if not invalid_ids:

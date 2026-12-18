@@ -357,6 +357,17 @@ def _do_search_and_link(
     return "linked", claim, matched_ids, match.get("rationale", "")
 
 
+def _review_result_id(result):
+    """Return the belief ID from either review result schema.
+
+    Review results use ``id`` (reasonsforge.review) or ``belief_id``
+    (persisted review reports); both must resolve to the same node.
+    """
+    if not isinstance(result, dict):
+        return None
+    return result.get("belief_id") or result.get("id") or None
+
+
 def repair_beliefs(
     review_results,
     nodes,
@@ -380,13 +391,17 @@ def repair_beliefs(
         def search_fn(query, **kw):
             return api.search(query, include_out=True, **kw)
 
-    invalid = [r for r in review_results if not r.get("valid", True)]
-    invalid_ids = {r["id"] for r in invalid}
+    invalid = [
+        r
+        for r in review_results
+        if not r.get("valid", True) and _review_result_id(r) is not None
+    ]
+    invalid_ids = {_review_result_id(r) for r in invalid}
     depth_memo = {}
     results = []
 
     for r in invalid:
-        belief_id = r["id"]
+        belief_id = _review_result_id(r)
         result = {
             "id": belief_id,
             "pattern": None,
@@ -548,11 +563,15 @@ def repair_smuggled_beliefs(
         def search_fn(query, **kw):
             return api.search(query, include_out=True, **kw)
 
-    invalid = [r for r in review_results if not r.get("valid", True)]
+    invalid = [
+        r
+        for r in review_results
+        if not r.get("valid", True) and _review_result_id(r) is not None
+    ]
     repairs = []
 
     for r in invalid:
-        belief_id = r["id"]
+        belief_id = _review_result_id(r)
         result = {
             "id": belief_id,
             "status": "error",

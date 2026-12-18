@@ -5140,6 +5140,36 @@ def _review_result_id(result: dict):
     return result.get("belief_id") or result.get("id")
 
 
+def _load_review_results(review_file: str) -> list[dict]:
+    """Load review results from a persisted review-beliefs JSON report.
+
+    Raises ValueError with a clear message when the file is missing,
+    unreadable, or not a review report object, so a corrupt handoff file
+    surfaces as an explicit error instead of a silent empty repair.
+    """
+    import json as _json
+    from pathlib import Path
+
+    path = Path(review_file)
+    try:
+        data = _json.loads(path.read_text())
+    except FileNotFoundError as e:
+        raise ValueError(f"Review file not found: {review_file}") from e
+    except OSError as e:
+        raise ValueError(f"Could not read review file {review_file}: {e}") from e
+    except _json.JSONDecodeError as e:
+        raise ValueError(f"Review file {review_file} is not valid JSON: {e}") from e
+
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Review file {review_file} is not a review report (expected JSON object)"
+        )
+    results = data.get("results", [])
+    if not isinstance(results, list):
+        raise ValueError(f"Review file {review_file} has an invalid 'results' field")
+    return results
+
+
 def review_beliefs(
     belief_ids: list[str] | None = None,
     model: str = "claude",
@@ -5492,10 +5522,7 @@ def repair_premises(
     from .repair_premises import repair_premises as _repair
 
     if review_file:
-        import json as json_mod
-
-        data = json_mod.loads(Path(review_file).read_text())
-        review_results_list = data.get("results", [])
+        review_results_list = _load_review_results(review_file)
     elif belief_ids:
         review_result = review_premises(
             belief_ids=belief_ids,
@@ -5518,7 +5545,11 @@ def repair_premises(
             "failed": 0,
         }
 
-    review_map = {r["id"]: r for r in inaccurate}
+    review_map = {
+        _review_result_id(r): r
+        for r in inaccurate
+        if _review_result_id(r) is not None
+    }
 
     result = export_network(db_path=db_path)
     nodes = result.get("nodes", {})
@@ -5695,11 +5726,7 @@ def repair_smuggled(
     from .repair import repair_smuggled_beliefs
 
     if review_file:
-        import json as _json
-
-        with open(review_file) as f:
-            report = _json.load(f)
-        review_results = report.get("results", [])
+        review_results = _load_review_results(review_file)
     elif belief_ids:
         result = review_beliefs(
             belief_ids=belief_ids,
@@ -5769,11 +5796,7 @@ def repair(
     from .repair import repair_beliefs
 
     if review_file:
-        import json as _json
-
-        with open(review_file) as f:
-            report = _json.load(f)
-        review_results = report.get("results", [])
+        review_results = _load_review_results(review_file)
     elif belief_ids:
         result = review_beliefs(
             belief_ids=belief_ids,
