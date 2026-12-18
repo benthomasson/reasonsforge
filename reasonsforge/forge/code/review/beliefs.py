@@ -53,8 +53,47 @@ STATUS_RE = re.compile(r"\[(\w+)\]")
 SOURCE_LINE = re.compile(r"^- Source.*$", re.MULTILINE)
 
 
+def _iter_entry_headers(beliefs_content: str):
+    """Yield ENTRY_HEADER matches located outside fenced code blocks.
+
+    Fences are lines starting with ``` at column zero; they toggle in/out of
+    a code block, and any `###` line inside a code block is prose, not an
+    entry header.
+    """
+    toggle_offsets: list[int] = []
+    offset = 0
+    for line in beliefs_content.split("\n"):
+        if line.startswith("```"):
+            toggle_offsets.append(offset)
+        offset += len(line) + 1
+    if not toggle_offsets:
+        yield from ENTRY_HEADER.finditer(beliefs_content)
+        return
+    toggle_iter = iter(toggle_offsets)
+    next_toggle = next(toggle_iter, None)
+    toggles_seen = 0
+    for m in ENTRY_HEADER.finditer(beliefs_content):
+        while next_toggle is not None and next_toggle < m.start():
+            toggles_seen += 1
+            next_toggle = next(toggle_iter, None)
+        if toggles_seen % 2 == 0:
+            yield m
+
+
+def _split_entries(beliefs_content: str) -> list[str]:
+    """Split on entry headers like ENTRY_HEADER.split(), skipping fenced ones."""
+    parts: list[str] = []
+    pos = 0
+    for m in _iter_entry_headers(beliefs_content):
+        parts.append(beliefs_content[pos : m.start()])
+        parts.append(m.group(1))
+        pos = m.end()
+    parts.append(beliefs_content[pos:])
+    return parts
+
+
 def parse_belief_entries(beliefs_content: str) -> tuple[str, list[dict]]:
-    splits = ENTRY_HEADER.split(beliefs_content)
+    splits = _split_entries(beliefs_content)
     header = splits[0]
     entries = []
     for i in range(1, len(splits), 2):
