@@ -173,6 +173,34 @@ class TestPushBelief:
         req = mock_urlopen.call_args[0][0]
         assert req.get_header("Authorization") == "Bearer my-key"
 
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_401_raises(self, mock_urlopen):
+        from urllib.error import HTTPError
+
+        mock_urlopen.side_effect = HTTPError(
+            "url", 401, "Unauthorized", {}, BytesIO(b"")
+        )
+        with pytest.raises(RuntimeError, match="Authentication failed"):
+            push_belief("http://localhost", "agent-1", "k", "node-1", "text")
+
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_404_raises(self, mock_urlopen):
+        from urllib.error import HTTPError
+
+        mock_urlopen.side_effect = HTTPError("url", 404, "Not Found", {}, BytesIO(b""))
+        with pytest.raises(RuntimeError, match="Agent not found: agent-1"):
+            push_belief("http://localhost", "agent-1", "k", "node-1", "text")
+
+    @patch("reasonsforge.mind_service.urlopen")
+    def test_other_errors_propagate(self, mock_urlopen):
+        from urllib.error import HTTPError
+
+        mock_urlopen.side_effect = HTTPError(
+            "url", 500, "Server Error", {}, BytesIO(b"")
+        )
+        with pytest.raises(HTTPError):
+            push_belief("http://localhost", "agent-1", "k", "node-1", "text")
+
 
 class TestImportApi:
     @patch("reasonsforge.mind_service.urlopen")

@@ -77,4 +77,6 @@ def push_belief(
     except HTTPError as e:
         if e.code == 401:
             raise RuntimeError("Authentication failed. Check your MIND_API_KEY.") from e
+        if e.code == 404:
+            raise RuntimeError(f"Agent not found: {agent_id}") from e
         raise
