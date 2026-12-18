@@ -56,6 +56,9 @@ _CRITICAL_KEYWORDS = re.compile(
 
 # ---------------------------------------------------------------------------
 # Helpers
+#
+# These delegate to the shared command-boundary contract in ..boundary so the
+# forked domain command surfaces cannot drift apart.
 # ---------------------------------------------------------------------------
 
 
@@ -97,30 +100,27 @@ def _parse_issue_updated(updated: str) -> datetime:
 
 
 def _load_config() -> dict | None:
-    config_path = Path.cwd() / PRODUCT_DIR / "config.json"
-    if config_path.is_file():
-        return json.loads(config_path.read_text())
-    return None
+    from ..boundary import load_config
+
+    return load_config(PRODUCT_DIR)
 
 
 def _save_config(config: dict) -> None:
-    config_dir = Path.cwd() / PRODUCT_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.json").write_text(json.dumps(config, indent=2))
+    from ..boundary import save_config
+
+    save_config(config, PRODUCT_DIR)
 
 
 def _get_db_path(args) -> str:
-    db = getattr(args, "db", None)
-    if db:
-        return db
-    return getattr(args, "output", REASONS_DB)
+    from ..boundary import resolve_db_path
+
+    return resolve_db_path(args)
 
 
 def _get_product_dir(args=None) -> str:
-    if args is not None:
-        db_path = os.path.abspath(_get_db_path(args))
-        return os.path.join(os.path.dirname(db_path), PRODUCT_DIR)
-    return str(Path.cwd() / PRODUCT_DIR)
+    from ..boundary import resolve_domain_dir
+
+    return resolve_domain_dir(args, PRODUCT_DIR)
 
 
 def _get_source(config: dict) -> GitHubSource | GitLabSource | JiraSource:
@@ -141,23 +141,9 @@ def _get_source(config: dict) -> GitHubSource | GitLabSource | JiraSource:
 
 def _create_entry(topic: str, title: str, content: str, model: str = "") -> Path | None:
     """Write an entry file directly (replaces subprocess call to entry CLI)."""
-    from ..utils import unique_path
+    from ..boundary import create_entry
 
-    today = date.today()
-    summary_dir = (
-        Path("summaries") / str(today.year) / f"{today.month:02d}" / f"{today.day:02d}"
-    )
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%H%M")
-    entry_name = f"{topic}-{timestamp}"
-    entry_path = unique_path(summary_dir / f"{entry_name}.md")
-    parts = []
-    if model:
-        parts.append(f'---\nmodel: "{model}"\ndate: {today.isoformat()}\n---\n\n')
-    parts.append(f"# {title}\n\n{content}\n")
-    entry_path.write_text("".join(parts))
-    print(f"Entry: {entry_path}", file=sys.stderr)
-    return entry_path
+    return create_entry(topic, title, content, model=model)
 
 
 def _enqueue_topics(response: str, source: str, product_dir: str | None = None) -> None:
@@ -878,7 +864,7 @@ def cmd_init(args):
 
     domain = getattr(args, "domain", None) or target
     jira_url = getattr(args, "jira_url", None)
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
 
     # Validate platform prerequisites
     if platform == "jira":
@@ -1403,7 +1389,7 @@ def cmd_propose_beliefs(args):
     auto_accept = getattr(args, "auto", False)
     since = getattr(args, "since", None)
     parallel = getattr(args, "parallel", 1)
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
 
     if not check_model_available(model):
         from ..llm import model_unavailable_reason
@@ -1598,7 +1584,7 @@ def cmd_propose_beliefs(args):
 def cmd_accept_beliefs(args):
     """Import accepted beliefs from proposals file."""
     proposals_file = getattr(args, "proposals_file", "proposed-beliefs.md")
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
 
     proposals_path = Path(proposals_file)
     if not proposals_path.exists():
@@ -1639,7 +1625,7 @@ def cmd_review_proposals(args):
 
     model = getattr(args, "model", "claude")
     timeout = getattr(args, "timeout", 300)
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
     proposals_file = getattr(args, "proposals_file", "proposed-beliefs.md")
     batch_size = getattr(args, "batch_size", 20)
     parallel = getattr(args, "parallel", 1)
@@ -1814,7 +1800,7 @@ def cmd_derive(args):
 
     model = getattr(args, "model", "claude")
     timeout = max(getattr(args, "timeout", 300), 600)
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
     auto_add = getattr(args, "auto", False)
     exhaust = getattr(args, "exhaust", False)
     max_rounds = getattr(args, "max_derive_rounds", 10)
@@ -1921,7 +1907,7 @@ def cmd_generate_summary(args):
     Highlights gated OUT beliefs, negative IN beliefs,
     critical issues, and statistics.
     """
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
     snapshot_ids = getattr(args, "snapshot_ids", None)
 
     network = _load_network(db_path)
@@ -2015,7 +2001,7 @@ def cmd_summary(args):
 
     model = getattr(args, "model", "claude")
     timeout = getattr(args, "timeout", 300)
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
 
     if not check_model_available(model):
         from ..llm import model_unavailable_reason
@@ -2163,7 +2149,7 @@ def cmd_status(args):
     print(f"Summaries: {summary_count}")
 
     # Beliefs
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
     if Path(db_path).exists():
         try:
             from reasonsforge.api import export_network
@@ -2234,7 +2220,7 @@ def cmd_update(args):
     model = getattr(args, "model", "claude")
     timeout = getattr(args, "timeout", 300)
     product_dir = _get_product_dir(args)
-    db_path = getattr(args, "output", REASONS_DB)
+    db_path = _get_db_path(args)
 
     if not check_model_available(model):
         from ..llm import model_unavailable_reason

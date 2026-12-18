@@ -2146,7 +2146,7 @@ def _cmd_code(args):
         "security-scan": _code_security_scan,
     }
 
-    try:
+    def _code_default(args):
         if code_command == "explain":
             kind = getattr(args, "kind", "file")
             if kind == "file":
@@ -2157,12 +2157,13 @@ def _cmd_code(args):
                 _code_explain_diff(args)
             return
 
-        if code_command and code_command in _code_dispatch:
-            _code_dispatch[code_command](args)
-            return
-
         # No subcommand — run full analyze pipeline
         cmd_analyze(args)
+
+    try:
+        from .boundary import dispatch_command
+
+        dispatch_command(args, "code_command", _code_dispatch, default=_code_default)
     finally:
         _print_cost(args, operation=code_command)
 
@@ -2204,17 +2205,17 @@ def _cmd_product(args):
         "update": _prod_update,
     }
 
-    try:
-        if product_command and product_command in _prod_dispatch:
-            _prod_dispatch[product_command](args)
-            return
-
-        # No subcommand — run full analyze pipeline
+    def _prod_default(args):
         source = args.github or args.gitlab or args.jira
         if not source:
             print("Error: specify --github, --gitlab, or --jira", file=sys.stderr)
             sys.exit(1)
         cmd_analyze(args)
+
+    try:
+        from .boundary import dispatch_command
+
+        dispatch_command(args, "product_command", _prod_dispatch, default=_prod_default)
     finally:
         _print_cost(args, operation=product_command)
 
@@ -2264,17 +2265,17 @@ def _cmd_project(args):
         "update": _proj_update,
     }
 
-    try:
-        if project_command and project_command in _proj_dispatch:
-            _proj_dispatch[project_command](args)
-            return
-
-        # No subcommand — run full analyze pipeline
+    def _proj_default(args):
         source = args.github or args.gitlab or args.jira
         if not source:
             print("Error: specify --github, --gitlab, or --jira", file=sys.stderr)
             sys.exit(1)
         cmd_analyze(args)
+
+    try:
+        from .boundary import dispatch_command
+
+        dispatch_command(args, "project_command", _proj_dispatch, default=_proj_default)
     finally:
         _print_cost(args, operation=project_command)
 
@@ -2309,12 +2310,9 @@ def _cmd_meta(args):
     }
 
     try:
-        if meta_command and meta_command in _meta_dispatch:
-            _meta_dispatch[meta_command](args)
-            return
+        from .boundary import dispatch_command
 
-        # No subcommand — run full analyze pipeline
-        cmd_analyze(args)
+        dispatch_command(args, "meta_command", _meta_dispatch, default=cmd_analyze)
     finally:
         _print_cost(args, operation=meta_command)
 
@@ -2336,12 +2334,9 @@ def _cmd_diary(args):
     }
 
     try:
-        if diary_command and diary_command in _diary_dispatch:
-            _diary_dispatch[diary_command](args)
-            return
+        from .boundary import dispatch_command
 
-        # No subcommand — default to update
-        _diary_update(args)
+        dispatch_command(args, "diary_command", _diary_dispatch, default=_diary_update)
     finally:
         _print_cost(args, operation=diary_command or "diary-update")
 
@@ -2368,12 +2363,9 @@ def _cmd_data(args):
     }
 
     try:
-        if data_command and data_command in _data_dispatch:
-            _data_dispatch[data_command](args)
-            return
+        from .boundary import dispatch_command
 
-        # No subcommand — run full pipeline
-        cmd_pipeline(args)
+        dispatch_command(args, "data_command", _data_dispatch, default=cmd_pipeline)
     finally:
         _print_cost(args, operation=data_command or "data")
 
@@ -2398,17 +2390,19 @@ def _cmd_routing(args):
         "status": _routing_status,
     }
 
-    try:
-        if routing_command and routing_command in _routing_dispatch:
-            _routing_dispatch[routing_command](args)
-            return
-
-        # No subcommand — show help
+    def _routing_default(args):
         print(
             "Usage: reasonsforge routing {extract,extract-all,derive,query,status}",
             file=sys.stderr,
         )
         print("Run 'reasonsforge routing --help' for details.", file=sys.stderr)
+
+    try:
+        from .boundary import dispatch_command
+
+        dispatch_command(
+            args, "routing_command", _routing_dispatch, default=_routing_default
+        )
     finally:
         _print_cost(args, operation=routing_command or "routing")
 
@@ -2429,12 +2423,9 @@ def _cmd_user_guide(args):
     }
 
     try:
-        if ug_command and ug_command in _ug_dispatch:
-            _ug_dispatch[ug_command](args)
-            return
+        from .boundary import dispatch_command
 
-        # No subcommand — run full pipeline
-        cmd_pipeline(args)
+        dispatch_command(args, "ug_command", _ug_dispatch, default=cmd_pipeline)
     finally:
         _print_cost(args, operation=ug_command or "user-guide")
 

@@ -75,20 +75,22 @@ REASONS_DB = "reasons.db"
 
 # ---------------------------------------------------------------------------
 # Helpers
+#
+# These delegate to the shared command-boundary contract in ..boundary so the
+# forked domain command surfaces cannot drift apart.
 # ---------------------------------------------------------------------------
 
 
 def _load_config() -> dict | None:
-    config_path = Path.cwd() / PROJECT_DIR / "config.json"
-    if config_path.is_file():
-        return json.loads(config_path.read_text())
-    return None
+    from ..boundary import load_config
+
+    return load_config(PROJECT_DIR)
 
 
 def _save_config(config: dict) -> None:
-    config_dir = Path.cwd() / PROJECT_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.json").write_text(json.dumps(config, indent=2))
+    from ..boundary import save_config
+
+    save_config(config, PROJECT_DIR)
 
 
 def _get_repo(args) -> str:
@@ -102,15 +104,15 @@ def _get_repo(args) -> str:
 
 def _get_db_path(args) -> str:
     """Resolve the reasons DB path: top-level --db > subcommand --output > default."""
-    db = getattr(args, "db", None)
-    if db:
-        return db
-    return getattr(args, "output", REASONS_DB)
+    from ..boundary import resolve_db_path
+
+    return resolve_db_path(args)
 
 
 def _get_project_dir(args) -> str:
-    db_path = os.path.abspath(_get_db_path(args))
-    return os.path.join(os.path.dirname(db_path), PROJECT_DIR)
+    from ..boundary import resolve_domain_dir
+
+    return resolve_domain_dir(args, PROJECT_DIR)
 
 
 def _get_db_dir(args) -> str:
@@ -160,21 +162,9 @@ def _sanitize_path_for_filename(path: str) -> str:
 
 def _create_entry(topic: str, title: str, content: str, model: str = "") -> Path | None:
     """Write an entry file directly (replaces subprocess call to entry CLI)."""
-    from ..utils import unique_path
+    from ..boundary import create_entry
 
-    today = date.today()
-    summary_dir = (
-        Path("summaries") / str(today.year) / f"{today.month:02d}" / f"{today.day:02d}"
-    )
-    summary_dir.mkdir(parents=True, exist_ok=True)
-    entry_path = unique_path(summary_dir / f"{topic}.md")
-    parts = []
-    if model:
-        parts.append(f'---\nmodel: "{model}"\ndate: {today.isoformat()}\n---\n\n')
-    parts.append(f"# {title}\n\n{content}\n")
-    entry_path.write_text("".join(parts))
-    print(f"Entry: {entry_path}", file=sys.stderr)
-    return entry_path
+    return create_entry(topic, title, content, model=model)
 
 
 def _enqueue_topics(response: str, source: str, project_dir: str | None = None) -> None:
