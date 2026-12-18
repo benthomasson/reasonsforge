@@ -2983,11 +2983,10 @@ def import_api(
     resolved_url, resolved_agent_id, resolved_api_key = _resolve_config(
         url, agent_id, api_key
     )
-    json_str = fetch_export(resolved_url, resolved_agent_id, resolved_api_key)
+    data = fetch_export(resolved_url, resolved_agent_id, resolved_api_key)
 
     db_exists = Path(db_path).exists()
     if not db_exists and (init or not pg_conninfo):
-        data = json.loads(json_str)
         project_name = data.get("meta", {}).get("project_name", "")
         init_db(
             db_path=db_path,
@@ -2998,7 +2997,7 @@ def import_api(
         )
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-        f.write(json_str)
+        f.write(json.dumps(data))
         temp_path = f.name
 
     try:

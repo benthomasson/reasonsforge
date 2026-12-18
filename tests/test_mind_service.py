@@ -103,11 +103,13 @@ class TestFetchExport:
         assert req.get_header("Authorization") == "Bearer my-key"
 
     @patch("reasonsforge.mind_service.urlopen")
-    def test_returns_json_string(self, mock_urlopen):
+    def test_returns_parsed_dict(self, mock_urlopen):
         mock_urlopen.return_value = _mock_response(SAMPLE_EXPORT)
         result = fetch_export("http://localhost", "a", "k")
-        data = json.loads(result)
-        assert "nodes" in data
+        assert isinstance(result, dict)
+        assert "nodes" in result
+        assert result["meta"]["project_name"] == "agent-beliefs"
+        assert result["nodes"]["a"]["text"] == "Node A"
 
     @patch("reasonsforge.mind_service.urlopen")
     def test_401_raises(self, mock_urlopen):
