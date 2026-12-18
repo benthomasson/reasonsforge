@@ -123,6 +123,33 @@ def _get_lang(args, repo_path=None):
     return args._cached_lang
 
 
+def _collect_sandbox_read_paths() -> list[str]:
+    """Collect Python site-packages paths for the worker-bee sandbox.
+
+    Returns paths that should be readable inside the Landlock sandbox so that
+    ``pytest`` and other test tools installed outside the workspace are
+    accessible to subprocess commands.
+    """
+    import site
+    paths: list[str] = []
+    for attr in ("getsitepackages", "getusersitepackages"):
+        func = getattr(site, attr, None)
+        if func is None:
+            continue
+        result = func()
+        if isinstance(result, str):
+            result = [result]
+        for p in result:
+            if os.path.isdir(p):
+                paths.append(p)
+    env_val = os.environ.get("WORKER_BEE_SANDBOX_READ", "")
+    if env_val:
+        for p in env_val.split(":"):
+            if p and os.path.isdir(p) and p not in paths:
+                paths.append(p)
+    return paths
+
+
 def _sanitize_path_for_filename(path: str) -> str:
     name = path.replace("/", "-").replace("\\", "-").lower()
     if "." in name:
@@ -5877,7 +5904,11 @@ Do NOT change files that are not related to the findings.
     if dry_run:
         edit_cmd.append("--dry-run")
 
-    edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
+    edit_env = os.environ.copy()
+    sandbox_read = _collect_sandbox_read_paths()
+    if sandbox_read:
+        edit_env["WORKER_BEE_SANDBOX_READ"] = ":".join(sandbox_read)
+    edit_result = subprocess.run(edit_cmd, cwd=repo_dir, env=edit_env)
     if edit_result.returncode != 0:
         print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
 
@@ -6225,7 +6256,11 @@ Do NOT change files that are not related to the issue.
     if dry_run:
         edit_cmd.append("--dry-run")
 
-    edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
+    edit_env = os.environ.copy()
+    sandbox_read = _collect_sandbox_read_paths()
+    if sandbox_read:
+        edit_env["WORKER_BEE_SANDBOX_READ"] = ":".join(sandbox_read)
+    edit_result = subprocess.run(edit_cmd, cwd=repo_dir, env=edit_env)
     if edit_result.returncode != 0:
         print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
 
@@ -8861,7 +8896,11 @@ Do NOT change files that are not related to the feature.
     if dry_run:
         edit_cmd.append("--dry-run")
 
-    edit_result = subprocess.run(edit_cmd, cwd=repo_dir)
+    edit_env = os.environ.copy()
+    sandbox_read = _collect_sandbox_read_paths()
+    if sandbox_read:
+        edit_env["WORKER_BEE_SANDBOX_READ"] = ":".join(sandbox_read)
+    edit_result = subprocess.run(edit_cmd, cwd=repo_dir, env=edit_env)
     if edit_result.returncode != 0:
         print(f"worker-bee edit exited with {edit_result.returncode}", file=sys.stderr)
 
