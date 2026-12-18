@@ -17,6 +17,8 @@ import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from reasonsforge.tool_call_result import tools_to_openai_schema
+
 from . import PROJECT_DIR
 from .git_utils import (
     commits_since_checkpoint,
@@ -7994,11 +7996,22 @@ async def _agentic_triage(
     repo_dir: str | None = None,
 ) -> tuple[str, str]:
     """Run an agentic triage loop. Returns (verdict, reason)."""
-    from reasonsforge.llm import invoke_model
+    from reasonsforge.llm import invoke_model, invoke_model_with_tools
+
+    use_native = model.startswith("openai:")
+    native_tools = tools_to_openai_schema(TRIAGE_TOOLS) if use_native else None
 
     async def invoke(prompt, model, timeout=300):
         return await asyncio.get_event_loop().run_in_executor(
             None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
+
+    async def invoke_native(prompt, model, tools, timeout=300):
+        return await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: invoke_model_with_tools(
+                prompt, tools, model=model, timeout=timeout,
+            ),
         )
 
     tool_desc = "\n".join(
@@ -8016,7 +8029,7 @@ async def _agentic_triage(
             issue_body,
             belief_id,
             belief_truth,
-            tool_desc,
+            tool_desc if not use_native else "",
             conversation,
         )
 
@@ -8025,24 +8038,37 @@ async def _agentic_triage(
             file=sys.stderr,
         )
         response = ""
+        tool_calls = []
         for _attempt in range(3):
-            response = await invoke(prompt, model, timeout=300)
+            if use_native:
+                tc_result, _raw = await invoke_native(
+                    prompt, model, native_tools, timeout=300,
+                )
+                response = tc_result.text
+                tool_calls = [
+                    {"name": tc.name, "params": tc.arguments}
+                    for tc in tc_result.tool_calls
+                ]
+            else:
+                response = await invoke(prompt, model, timeout=300)
             if "[REFUSAL:" in response:
                 print(f"    (model refused: {response.strip()})", file=sys.stderr)
                 response = ""
+                tool_calls = []
                 continue
-            if response.strip():
+            if response.strip() or tool_calls:
                 break
             print("    (empty response, retrying...)", file=sys.stderr)
 
-        tool_calls = []
-        for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
-            try:
-                call = json.loads(match.group(1))
-                if "name" in call:
-                    tool_calls.append(call)
-            except json.JSONDecodeError:
-                continue
+        if not use_native:
+            tool_calls = []
+            for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
+                try:
+                    call = json.loads(match.group(1))
+                    if "name" in call:
+                        tool_calls.append(call)
+                except json.JSONDecodeError:
+                    continue
 
         if not tool_calls:
             verdict_match = re.search(
@@ -8497,11 +8523,22 @@ async def _agentic_design_fr(
     repo_dir: str | None = None,
 ) -> str | None:
     """Run an agentic design loop. Returns the design document markdown."""
-    from reasonsforge.llm import invoke_model
+    from reasonsforge.llm import invoke_model, invoke_model_with_tools
+
+    use_native = model.startswith("openai:")
+    native_tools = tools_to_openai_schema(DESIGN_FR_TOOLS) if use_native else None
 
     async def invoke(prompt, model, timeout=300):
         return await asyncio.get_event_loop().run_in_executor(
             None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
+
+    async def invoke_native(prompt, model, tools, timeout=300):
+        return await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: invoke_model_with_tools(
+                prompt, tools, model=model, timeout=timeout,
+            ),
         )
 
     tool_desc = "\n".join(
@@ -8519,7 +8556,7 @@ async def _agentic_design_fr(
             issue_body,
             belief_id,
             belief_truth,
-            tool_desc,
+            tool_desc if not use_native else "",
             conversation,
         )
 
@@ -8528,24 +8565,37 @@ async def _agentic_design_fr(
             file=sys.stderr,
         )
         response = ""
+        tool_calls = []
         for _attempt in range(3):
-            response = await invoke(prompt, model, timeout=300)
+            if use_native:
+                tc_result, _raw = await invoke_native(
+                    prompt, model, native_tools, timeout=300,
+                )
+                response = tc_result.text
+                tool_calls = [
+                    {"name": tc.name, "params": tc.arguments}
+                    for tc in tc_result.tool_calls
+                ]
+            else:
+                response = await invoke(prompt, model, timeout=300)
             if "[REFUSAL:" in response:
                 print(f"    (model refused: {response.strip()})", file=sys.stderr)
                 response = ""
+                tool_calls = []
                 continue
-            if response.strip():
+            if response.strip() or tool_calls:
                 break
             print("    (empty response, retrying...)", file=sys.stderr)
 
-        tool_calls = []
-        for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
-            try:
-                call = json.loads(match.group(1))
-                if "name" in call:
-                    tool_calls.append(call)
-            except json.JSONDecodeError:
-                continue
+        if not use_native:
+            tool_calls = []
+            for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
+                try:
+                    call = json.loads(match.group(1))
+                    if "name" in call:
+                        tool_calls.append(call)
+                except json.JSONDecodeError:
+                    continue
 
         # Check for submit_design call
         for call in tool_calls:

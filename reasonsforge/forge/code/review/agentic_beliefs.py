@@ -15,6 +15,7 @@ import re
 import sys
 
 from reasonsforge import api
+from reasonsforge.tool_call_result import tools_to_openai_schema
 
 TOOLS = [
     {
@@ -408,11 +409,22 @@ async def agentic_beliefs_search(
     timeout: int = 300,
     max_iterations: int = MAX_ITERATIONS,
 ) -> list[dict]:
-    from reasonsforge.llm import invoke_model
+    from reasonsforge.llm import invoke_model, invoke_model_with_tools
+
+    use_native = model.startswith("openai:")
+    native_tools = tools_to_openai_schema(TOOLS) if use_native else None
 
     async def invoke(prompt, model, timeout=300):
         return await asyncio.get_event_loop().run_in_executor(
             None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
+
+    async def invoke_with_tools(prompt, model, tools, timeout=300):
+        return await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: invoke_model_with_tools(
+                prompt, tools, model=model, timeout=timeout,
+            ),
         )
 
     tool_desc = "\n".join(
@@ -428,35 +440,52 @@ async def agentic_beliefs_search(
 
     for iteration in range(1, max_iterations + 1):
         collected_summary = _format_collected(collected, registry)
-        prompt = _build_prompt(diff_content, tool_desc, collected_summary, conversation)
+        prompt = _build_prompt(
+            diff_content,
+            tool_desc if not use_native else "",
+            collected_summary,
+            conversation,
+        )
 
         print(
             f"  Belief search iteration {iteration}/{max_iterations}...",
             file=sys.stderr,
         )
-        response = await invoke(prompt, model, timeout=timeout)
 
-        # Legacy support: accept final_answer blocks too
-        final = _parse_final_answer(response)
-        if final is not None:
-            for item in final:
-                bid = item.get("id", "")
-                if bid and bid not in collected:
-                    registry.register(bid)
-                    _execute_tool(
-                        "select_belief",
-                        {
-                            "ref": registry.format_ref(bid),
-                            "rationale": item.get("rationale", ""),
-                        },
-                        db_path,
-                        collected,
-                        registry,
-                    )
-            print(f"  Found {len(collected)} relevant beliefs", file=sys.stderr)
-            return list(collected.values())
+        if use_native:
+            tc_result, _raw = await invoke_with_tools(
+                prompt, model, native_tools, timeout=timeout,
+            )
+            response = tc_result.text
+            tool_calls = [
+                {"name": tc.name, "params": tc.arguments}
+                for tc in tc_result.tool_calls
+            ]
+        else:
+            response = await invoke(prompt, model, timeout=timeout)
 
-        tool_calls = _parse_tool_calls(response)
+            # Legacy support: accept final_answer blocks too
+            final = _parse_final_answer(response)
+            if final is not None:
+                for item in final:
+                    bid = item.get("id", "")
+                    if bid and bid not in collected:
+                        registry.register(bid)
+                        _execute_tool(
+                            "select_belief",
+                            {
+                                "ref": registry.format_ref(bid),
+                                "rationale": item.get("rationale", ""),
+                            },
+                            db_path,
+                            collected,
+                            registry,
+                        )
+                print(f"  Found {len(collected)} relevant beliefs", file=sys.stderr)
+                return list(collected.values())
+
+            tool_calls = _parse_tool_calls(response)
+
         if not tool_calls:
             if collected:
                 print(
