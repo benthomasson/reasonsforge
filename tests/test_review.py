@@ -8,6 +8,8 @@ from unittest.mock import patch
 import pytest
 
 from reasonsforge.review import (
+    active_blockers,
+    belief_gate_state,
     format_belief_for_review,
     parse_review_response,
     review_beliefs,
@@ -107,6 +109,27 @@ class TestFormatBeliefForReview:
         assert "Unless (must be OUT):" in result
         assert "premise-c: C is true" in result
 
+    def test_annotates_violated_gate_with_blocker_status(self):
+        nodes = _make_nodes()
+        # premise-c is IN, so the gate on gated-abc is actively violated
+        result = format_belief_for_review("gated-abc", nodes)
+        assert "GATE VIOLATED: active blocker" in result
+
+    def test_annotates_satisfied_gate(self):
+        nodes = _make_nodes()
+        nodes["premise-c"]["truth_value"] = "OUT"
+        result = format_belief_for_review("gated-abc", nodes)
+        assert "gate satisfied" in result
+        assert "GATE VIOLATED" not in result
+
+    def test_includes_truth_value_and_antecedent_status(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("gated-abc", nodes)
+        assert "Truth value: OUT" in result
+        result_ab = format_belief_for_review("derived-ab", nodes)
+        assert "Truth value: IN" in result_ab
+        assert "premise-a: A is true [currently IN]" in result_ab
+
     def test_missing_antecedent_graceful(self):
         nodes = _make_nodes()
         nodes["derived-ab"]["justifications"][0]["antecedents"] = [
@@ -159,6 +182,74 @@ class TestFormatBeliefForReview:
         result = format_belief_for_review("premise-a", nodes)
         assert "### premise-a" in result
         assert "Antecedents:" not in result
+
+
+class TestActiveBlockers:
+    def test_in_outlist_node_is_active_blocker(self):
+        nodes = _make_nodes()
+        just = {"type": "SL", "antecedents": ["premise-a"], "outlist": ["premise-c"]}
+        # premise-c is IN, so it actively gates the conclusion
+        assert active_blockers(just, nodes) == ["premise-c"]
+
+    def test_out_outlist_node_is_not_blocker(self):
+        nodes = _make_nodes()
+        nodes["premise-c"]["truth_value"] = "OUT"
+        just = {"type": "SL", "antecedents": ["premise-a"], "outlist": ["premise-c"]}
+        assert active_blockers(just, nodes) == []
+
+    def test_empty_outlist_has_no_blockers(self):
+        nodes = _make_nodes()
+        just = {"type": "SL", "antecedents": ["premise-a"], "outlist": []}
+        assert active_blockers(just, nodes) == []
+
+    def test_missing_outlist_node_is_not_blocker(self):
+        nodes = _make_nodes()
+        just = {"type": "SL", "antecedents": ["premise-a"], "outlist": ["no-such-node"]}
+        assert active_blockers(just, nodes) == []
+
+
+class TestBeliefGateState:
+    def test_actively_gated_belief_reports_blockers(self):
+        nodes = _make_nodes()
+        # gated-abc is OUT because premise-c (in its outlist) is IN
+        state = belief_gate_state("gated-abc", nodes)
+        assert state["gated"] is True
+        assert state["blockers"] == ["premise-c"]
+
+    def test_ungated_in_belief_has_no_blockers(self):
+        nodes = _make_nodes()
+        state = belief_gate_state("derived-ab", nodes)
+        assert state["gated"] is False
+        assert state["blockers"] == []
+
+    def test_gate_satisfied_when_outlist_node_out(self):
+        nodes = _make_nodes()
+        nodes["premise-c"]["truth_value"] = "OUT"
+        state = belief_gate_state("gated-abc", nodes)
+        assert state["gated"] is False
+        assert state["blockers"] == []
+
+    def test_alternative_justification_ungates_belief(self):
+        nodes = _make_nodes()
+        # Add a second, ungated justification: not all paths are blocked
+        nodes["gated-abc"]["justifications"].append(
+            {
+                "type": "SL",
+                "antecedents": ["premise-a"],
+                "outlist": [],
+                "label": "ungated path",
+            }
+        )
+        state = belief_gate_state("gated-abc", nodes)
+        assert state["gated"] is False
+        assert state["blockers"] == ["premise-c"]
+
+    def test_missing_node_is_not_gated(self):
+        nodes = _make_nodes()
+        assert belief_gate_state("does-not-exist", nodes) == {
+            "gated": False,
+            "blockers": [],
+        }
 
 
 class TestParseReviewResponse:
@@ -284,6 +375,65 @@ class TestReviewBeliefs:
             results = review_beliefs(nodes, belief_ids=["derived-ab"], model="claude")
         assert len(results) == 1
         assert results[0]["id"] == "derived-ab"
+
+    def test_results_consult_gate_state(self):
+        """Review results carry blocker/gate state consulted from node truth values."""
+        nodes = _make_nodes()
+        mock_response = json.dumps(
+            [
+                {"id": "gated-abc", "valid": True},
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": mock_response, "stderr": ""}
+        )()
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            results = review_beliefs(
+                nodes, belief_ids=["gated-abc"], model="claude"
+            )
+        assert len(results) == 1
+        # gated-abc is blocked: premise-c is IN and sits in its outlist
+        assert results[0]["gated"] is True
+        assert results[0]["blockers"] == ["premise-c"]
+
+    def test_results_report_ungated_state_for_satisfied_gate(self):
+        nodes = _make_nodes()
+        nodes["premise-c"]["truth_value"] = "OUT"
+        mock_response = json.dumps(
+            [
+                {"id": "gated-abc", "valid": True},
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": mock_response, "stderr": ""}
+        )()
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            results = review_beliefs(
+                nodes, belief_ids=["gated-abc"], model="claude"
+            )
+        assert len(results) == 1
+        assert results[0]["gated"] is False
+        assert results[0]["blockers"] == []
+
+    def test_prompt_includes_gate_annotations(self):
+        nodes = _make_nodes()
+        prompts = []
+
+        def fake_invoke(prompt, model=None, timeout=None):
+            prompts.append(prompt)
+            return json.dumps([{"id": "gated-abc", "valid": True}])
+
+        with patch("reasonsforge.review.invoke_model", side_effect=fake_invoke):
+            review_beliefs(nodes, belief_ids=["gated-abc"], model="claude")
+        assert prompts, "expected the LLM to be invoked"
+        assert "GATE VIOLATED: active blocker" in prompts[0]
+        assert "gate satisfied" not in prompts[0]
 
     def test_discards_batch_with_invented_id_and_suppresses_callback(self):
         nodes = _make_nodes()
