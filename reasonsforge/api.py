@@ -5310,11 +5310,15 @@ def review_justifications(
     }
     if belief_ids:
         candidates = {k: v for k, v in candidates.items() if k in belief_ids}
-    total_candidates = len(candidates)
+
+    # Pass the filtered candidate IDs (deduplicated) to the reviewer so the
+    # reviewed set and total_candidates describe exactly the same scope.
+    review_ids = sorted(candidates.keys())
+    total_candidates = len(review_ids)
 
     results = _review(
         nodes,
-        belief_ids=belief_ids,
+        belief_ids=review_ids,
         model=model,
         timeout=timeout,
         min_antecedents=min_antecedents,
@@ -5345,13 +5349,21 @@ def review_premises(
     dry_run: bool = False,
     on_batch: Callable | None = None,
     parallel: int = 0,
+    write_metadata: bool = True,
     db_path: str = DEFAULT_DB,
 ) -> dict:
     """Review premises against their source material for factual accuracy.
 
     Uses an LLM to evaluate whether each premise accurately reflects what
     its source document says. Writes last_premise_reviewed and
-    premise_review_result metadata to each reviewed node (unless dry_run).
+    premise_review_result metadata to each reviewed node (unless dry_run or
+    write_metadata=False).
+
+    When dry_run=True the LLM reviewer is not invoked at all, so a dry run
+    costs nothing: it reports which premises would be reviewed
+    ("results" is empty and "reviewed" is 0) without producing verdicts.
+    Callers that need real verdicts without persisting review metadata
+    (e.g. repair_premises) pass write_metadata=False instead.
 
     Returns: {"results": [...], "reviewed": int, "inaccurate": int,
               "overgeneralized": int, "total_premises": int,
@@ -5421,6 +5433,23 @@ def review_premises(
                 continue
         review_ids.append(nid)
 
+    now = datetime.now().isoformat(timespec="seconds")
+
+    if dry_run:
+        # Dry run: no LLM calls, no verdicts, no writes — cost-free preview
+        # of what a real run would review.
+        return {
+            "results": [],
+            "reviewed": 0,
+            "inaccurate": 0,
+            "overgeneralized": 0,
+            "total_premises": total_premises,
+            "skipped_no_source": skipped,
+            "would_review": len(review_ids),
+            "dry_run": True,
+            "timestamp": now,
+        }
+
     results = _review(
         nodes,
         premise_ids=review_ids,
@@ -5431,9 +5460,7 @@ def review_premises(
         parallel=parallel,
     )
 
-    now = datetime.now().isoformat(timespec="seconds")
-
-    if not dry_run and results:
+    if results and write_metadata:
         result_map = {r["id"]: r for r in results}
         with _with_network(db_path, write=True) as net:
             for nid in review_ids:
@@ -5501,7 +5528,8 @@ def repair_premises(
             belief_ids=belief_ids,
             model=model,
             timeout=timeout,
-            dry_run=True,
+            write_metadata=False,
+            parallel=parallel,
             db_path=db_path,
         )
         review_results_list = review_result.get("results", [])

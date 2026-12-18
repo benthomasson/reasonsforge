@@ -287,3 +287,45 @@ class TestApiReviewJustifications:
         node = api.show_node("derived-1", db_path=network_db)
         assert len(node["justifications"]) == 1
         assert len(node["justifications"][0]["antecedents"]) == 2
+
+    def test_total_candidates_matches_reviewed_scope(self, network_db):
+        """total_candidates and reviewed must describe the same candidate set."""
+        mock_response = json.dumps(
+            [
+                {"id": "derived-1", "classification": "ANY", "comment": "independent"},
+                {"id": "derived-2", "classification": "ALL", "comment": "requires all"},
+            ]
+        )
+        with patch(
+            "reasonsforge.review_justifications.invoke_model",
+            return_value=mock_response,
+        ) as mock_invoke:
+            result = api.review_justifications(db_path=network_db)
+
+        assert result["total_candidates"] == 2
+        assert result["reviewed"] == 2
+        # The reviewer was asked for exactly the filtered candidate set.
+        prompt = mock_invoke.call_args[0][0]
+        assert "derived-1" in prompt
+        assert "derived-2" in prompt
+        assert "single-ant" not in prompt
+
+    def test_duplicate_and_non_candidate_ids_not_reviewed(self, network_db):
+        """Duplicate or out-of-scope belief_ids are collapsed to one review each."""
+        mock_response = json.dumps(
+            [
+                {"id": "derived-1", "classification": "ANY"},
+            ]
+        )
+        with patch(
+            "reasonsforge.review_justifications.invoke_model",
+            return_value=mock_response,
+        ) as mock_invoke:
+            result = api.review_justifications(
+                belief_ids=["derived-1", "derived-1", "single-ant", "fact-a"],
+                db_path=network_db,
+            )
+        assert result["total_candidates"] == 1
+        assert result["reviewed"] == 1
+        prompt = mock_invoke.call_args[0][0]
+        assert prompt.count("### derived-1") == 1
