@@ -1045,6 +1045,7 @@ def cmd_import_hf(args):
             repo_id=args.repo_id,
             init=args.init,
             token=args.token,
+            revision=getattr(args, "revision", "main"),
             **_backend_kwargs(args),
         )
     except (RuntimeError, FileExistsError) as e:
@@ -5276,6 +5277,11 @@ def main():
         "--token",
         help="HuggingFace token (default: from HF_TOKEN or ~/.cache/huggingface/token)",
     )
+    p.add_argument(
+        "--revision",
+        default="main",
+        help="Branch, tag, or commit SHA to fetch (default: main)",
+    )
 
     # pull (alias for import-hf with default org)
     p = sub.add_parser("pull", help="Pull EEM from HuggingFace (default org: EEM-Hub)")
@@ -5286,6 +5292,11 @@ def main():
     p.add_argument(
         "--token",
         help="HuggingFace token (default: from HF_TOKEN or ~/.cache/huggingface/token)",
+    )
+    p.add_argument(
+        "--revision",
+        default="main",
+        help="Branch, tag, or commit SHA to fetch (default: main)",
     )
 
     # publish

@@ -53,18 +53,21 @@ def _parse_repo_id(repo_id: str) -> str:
     return resolve_repo_id(repo_id)
 
 
-def download_network(repo_id: str, token: str | None = None) -> str:
+def download_network(
+    repo_id: str, token: str | None = None, revision: str = "main"
+) -> str:
     """Download network.json from a HuggingFace repo.
 
     Args:
         repo_id: HuggingFace repo ID (user/repo, bare name, or full URL)
         token: Optional auth token (falls back to HF_TOKEN env or cached token)
+        revision: Branch, tag, or commit SHA to fetch (default: "main")
 
     Returns:
         JSON string of the network
     """
     parsed_id = _parse_repo_id(repo_id)
-    url = f"{HF_BASE}/{parsed_id}/resolve/main/network.json"
+    url = f"{HF_BASE}/{parsed_id}/resolve/{revision}/network.json"
 
     resolved_token = _resolve_token(token)
     headers = {}
