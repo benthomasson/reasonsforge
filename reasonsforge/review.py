@@ -232,10 +232,19 @@ def review_beliefs(
             If None, reviews all derived IN beliefs.
         model: LLM model to use for review.
         timeout: LLM timeout in seconds.
-        batch_size: Number of beliefs per LLM call.
+        batch_size: Number of beliefs per LLM call. Must be a positive
+            integer.
+
+    Raises:
+        ValueError: If batch_size is not a positive integer.
 
     Returns: list of review result dicts.
     """
+    if not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError(
+            f"batch_size must be a positive integer, got {batch_size!r}"
+        )
+
     if belief_ids is None:
         belief_ids = [
             nid
