@@ -5973,6 +5973,19 @@ Do NOT change files that are not related to the findings.
             capture_output=True,
             text=True,
         )
+    # Check if anything was actually staged
+    staged_check = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"],
+        cwd=repo_dir,
+    )
+    if staged_check.returncode == 0:
+        print("No changes were staged — nothing to push.", file=sys.stderr)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
     commit_msg = f"Address review findings for PR #{pr_number}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
@@ -6352,6 +6365,45 @@ Do NOT change files that are not related to the issue.
             capture_output=True,
             text=True,
         )
+    # Check if anything was actually staged
+    staged_check = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"],
+        cwd=repo_dir,
+    )
+    if staged_check.returncode == 0:
+        print("No changes were made.", file=sys.stderr)
+        if not dry_run:
+            comment = (
+                "worker-bee examined this issue and made no code changes.\n\n"
+                "The underlying problem may already be fixed. "
+                "Leaving open for human review.\n\n"
+                "---\n"
+                "*Automated by `reasonsforge code fix-issue`*"
+            )
+            subprocess.run(
+                [
+                    "gh",
+                    "issue",
+                    "comment",
+                    str(issue_number),
+                    "--repo",
+                    repo_slug,
+                    "--body",
+                    comment,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            print(
+                f"Posted 'already fixed' comment on issue #{issue_number}",
+                file=sys.stderr,
+            )
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
     commit_msg = f"Fix #{issue_number}: {issue_title[:60]}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
@@ -8986,6 +9038,19 @@ Do NOT change files that are not related to the feature.
             capture_output=True,
             text=True,
         )
+    # Check if anything was actually staged
+    staged_check = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"],
+        cwd=repo_dir,
+    )
+    if staged_check.returncode == 0:
+        print("No changes were staged — nothing to push.", file=sys.stderr)
+        if keep_workdir:
+            print(f"Work directory kept: {work_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        sys.exit(0)
+
     commit_msg = f"Implement #{issue_number}: {issue_title[:60]}"
     subprocess.run(
         ["git", "commit", "-m", commit_msg],
