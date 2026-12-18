@@ -20,7 +20,7 @@ from reasonsforge.api import (
     list_repos,
     list_negative,
 )
-from reasonsforge.cli import _backend_kwargs, _require_sqlite
+from reasonsforge.cli import _backend_kwargs, _require_sqlite, _result_count
 from reasonsforge.pg import PgApi
 
 
@@ -458,6 +458,22 @@ class TestSyncAgentDispatch:
             )
         mock_pg.sync_agent.assert_called_once()
         assert result["beliefs_added"] == 1
+
+
+class TestResultCountHelper:
+    """_result_count reads either the claims_* or beliefs_* spelling."""
+
+    def test_reads_claims_spelling(self):
+        assert _result_count({"claims_imported": 3}, "claims_imported") == 3
+
+    def test_reads_beliefs_spelling(self):
+        assert _result_count({"beliefs_added": 3}, "beliefs_added") == 3
+
+    def test_missing_key_reads_zero(self):
+        assert _result_count({"agent": "x"}, "claims_imported") == 0
+
+    def test_none_reads_zero(self):
+        assert _result_count({"claims_propagated": None}, "claims_propagated") == 0
 
 
 class TestImportCliNoLongerBlocked:

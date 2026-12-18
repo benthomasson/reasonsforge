@@ -955,13 +955,18 @@ def cmd_import_agent(args):
         print(f"  Created premise: {result['active_node']}")
     else:
         print(f"  Premise exists:  {result['active_node']}")
-    print(f"  Imported:  {result['claims_imported']} beliefs (as {result['prefix']}*)")
-    if result["claims_skipped"]:
-        print(f"  Skipped:   {result['claims_skipped']} (already in network)")
-    if result["claims_retracted"]:
-        print(f"  Retracted: {result['claims_retracted']} (STALE/OUT in source)")
-    if result.get("claims_propagated"):
-        print(f"  Propagated: {result['claims_propagated']} (truth values recomputed)")
+    print(f"  Imported:  {_result_count(result, 'claims_imported')} beliefs (as {result['prefix']}*)")
+    if _result_count(result, "claims_skipped"):
+        print(f"  Skipped:   {_result_count(result, 'claims_skipped')} (already in network)")
+    if _result_count(result, "claims_retracted"):
+        print(
+            f"  Retracted: {_result_count(result, 'claims_retracted')} (STALE/OUT in source)"
+        )
+    if _result_count(result, "claims_propagated"):
+        print(
+            f"  Propagated: {_result_count(result, 'claims_propagated')} "
+            "(truth values recomputed)"
+        )
     if result["nogoods_imported"]:
         print(f"  Nogoods:   {result['nogoods_imported']}")
     print(f"\n  To revoke all: reasons retract {result['active_node']}")
@@ -983,18 +988,25 @@ def cmd_sync_agent(args):
     print(f"Agent '{result['agent']}' synced:")
     if result["created_premise"]:
         print(f"  Created premise: {result['active_node']}")
-    if result["beliefs_added"]:
-        print(f"  Added:     {result['beliefs_added']} new beliefs")
-    if result["beliefs_updated"]:
-        print(f"  Updated:   {result['beliefs_updated']} beliefs")
-    if result["beliefs_removed"]:
-        print(f"  Removed:   {result['beliefs_removed']} beliefs (retracted)")
-    if result["beliefs_retracted"]:
-        print(f"  Retracted: {result['beliefs_retracted']} (OUT/STALE in source)")
-    if result["beliefs_unchanged"]:
-        print(f"  Unchanged: {result['beliefs_unchanged']}")
-    if result.get("beliefs_propagated"):
-        print(f"  Propagated: {result['beliefs_propagated']} (truth values recomputed)")
+    if _result_count(result, "beliefs_added"):
+        print(f"  Added:     {_result_count(result, 'beliefs_added')} new beliefs")
+    if _result_count(result, "beliefs_updated"):
+        print(f"  Updated:   {_result_count(result, 'beliefs_updated')} beliefs")
+    if _result_count(result, "beliefs_removed"):
+        print(
+            f"  Removed:   {_result_count(result, 'beliefs_removed')} beliefs (retracted)"
+        )
+    if _result_count(result, "beliefs_retracted"):
+        print(
+            f"  Retracted: {_result_count(result, 'beliefs_retracted')} (OUT/STALE in source)"
+        )
+    if _result_count(result, "beliefs_unchanged"):
+        print(f"  Unchanged: {_result_count(result, 'beliefs_unchanged')}")
+    if _result_count(result, "beliefs_propagated"):
+        print(
+            f"  Propagated: {_result_count(result, 'beliefs_propagated')} "
+            "(truth values recomputed)"
+        )
     if result["nogoods_imported"]:
         print(f"  Nogoods:   {result['nogoods_imported']}")
 
@@ -1654,6 +1666,16 @@ def _parse_visible_to(args):
     if val is not None:
         return [t.strip() for t in val.split(",") if t.strip()]
     return None
+
+
+def _result_count(result, key):
+    """Read a counter from an import/sync result dict.
+
+    Results carry both the canonical ``claims_*`` spelling and the
+    ``beliefs_*`` alias, so either may be requested. Missing keys read
+    as 0 rather than raising.
+    """
+    return result.get(key, 0) or 0
 
 
 def _backend_kwargs(args):

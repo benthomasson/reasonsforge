@@ -1421,3 +1421,98 @@ class TestNamespaceAddJustification:
         pg_api.assert_node("ns1:b")
         result = pg_api.add_justification("b", sl="a", namespace="ns1")
         assert result["new_truth_value"] == "IN"
+
+
+class TestImportAgentSyncAgentSchema:
+    """PG import_agent/sync_agent must return the same fixed schema as SQLite.
+
+    Regression for issue #67: the return dict schema used to vary by
+    backend and input format.
+    """
+
+    CLAIMS = [
+        {
+            "id": "alpha",
+            "text": "Alpha premise",
+            "is_out": False,
+            "source": "",
+            "source_url": "",
+            "source_hash": "",
+            "date": "",
+            "metadata": {},
+            "raw_justifications": [],
+        },
+        {
+            "id": "beta",
+            "text": "Beta depends on alpha",
+            "is_out": False,
+            "source": "",
+            "source_url": "",
+            "source_hash": "",
+            "date": "",
+            "metadata": {},
+            "raw_justifications": [
+                {"type": "SL", "antecedents": ["alpha"], "outlist": [], "label": None}
+            ],
+        },
+        {
+            "id": "gone",
+            "text": "Marked OUT in the source",
+            "is_out": True,
+            "source": "",
+            "source_url": "",
+            "source_hash": "",
+            "date": "",
+            "metadata": {},
+            "raw_justifications": [],
+        },
+    ]
+
+    def test_import_agent_schema(self, pg_api):
+        from reasonsforge.import_agent import IMPORT_RESULT_KEYS
+
+        result = pg_api.import_agent("agent1", self.CLAIMS, nogoods=[])
+
+        assert set(result) == set(IMPORT_RESULT_KEYS)
+        assert result["agent"] == "agent1"
+        assert result["prefix"] == "agent1:"
+        assert result["active_node"] == "agent1:active"
+        assert result["inactive_node"] == "agent1:inactive"
+        assert result["created_premise"] is True
+        assert result["claims_imported"] == 3
+        assert result["claims_retracted"] == 1
+
+    def test_import_agent_reimport_reports_premise_and_skips(self, pg_api):
+        pg_api.import_agent("agent1", self.CLAIMS, nogoods=[])
+        result = pg_api.import_agent("agent1", self.CLAIMS, nogoods=[])
+
+        assert result["created_premise"] is False
+        assert result["claims_imported"] == 0
+        assert result["claims_skipped"] == 3
+        assert result["claims_unchanged"] == 3
+
+    def test_sync_agent_schema(self, pg_api):
+        from reasonsforge.import_agent import IMPORT_RESULT_KEYS
+
+        pg_api.import_agent("agent1", self.CLAIMS, nogoods=[])
+        result = pg_api.sync_agent("agent1", self.CLAIMS[:2], nogoods=[])
+
+        assert set(result) == set(IMPORT_RESULT_KEYS)
+        assert result["created_premise"] is False
+        assert result["claims_imported"] == 0  # nothing added
+        assert result["claims_removed"] == 1  # "gone" dropped from remote
+        assert result["claims_unchanged"] >= 1
+
+    def test_claims_and_beliefs_aliases_match(self, pg_api):
+        pg_api.import_agent("agent1", self.CLAIMS, nogoods=[])
+        result = pg_api.sync_agent("agent1", self.CLAIMS[:2], nogoods=[])
+
+        for claims_key, beliefs_key in (
+            ("claims_imported", "beliefs_added"),
+            ("claims_updated", "beliefs_updated"),
+            ("claims_removed", "beliefs_removed"),
+            ("claims_retracted", "beliefs_retracted"),
+            ("claims_unchanged", "beliefs_unchanged"),
+            ("claims_propagated", "beliefs_propagated"),
+        ):
+            assert result[claims_key] == result[beliefs_key]

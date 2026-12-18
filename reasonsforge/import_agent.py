@@ -309,6 +309,75 @@ def _import_nogoods(network, prefix, nogoods):
 # ---------------------------------------------------------------------------
 
 
+IMPORT_RESULT_KEYS = (
+    "agent",
+    "prefix",
+    "active_node",
+    "inactive_node",
+    "created_premise",
+    "claims_imported",
+    "claims_skipped",
+    "claims_updated",
+    "claims_removed",
+    "claims_retracted",
+    "claims_unchanged",
+    "claims_propagated",
+    "nogoods_imported",
+    # Aliases kept so callers written against the older sync-only
+    # "beliefs_*" spelling keep working. Always present.
+    "beliefs_added",
+    "beliefs_updated",
+    "beliefs_removed",
+    "beliefs_retracted",
+    "beliefs_unchanged",
+    "beliefs_propagated",
+)
+
+
+def _agent_result(
+    agent_name,
+    prefix,
+    active_id,
+    inactive_id,
+    created_premise,
+    claims_imported,
+    claims_skipped,
+    claims_updated,
+    claims_removed,
+    claims_retracted,
+    claims_unchanged,
+    claims_propagated,
+    nogoods_imported,
+):
+    """Build the canonical import/sync result dict.
+
+    Both import and sync — and both backends — return exactly these keys
+    so callers can rely on a fixed schema. ``claims_*`` are canonical;
+    ``beliefs_*`` mirror the sync spelling for backward compatibility.
+    """
+    return {
+        "agent": agent_name,
+        "prefix": prefix,
+        "active_node": active_id,
+        "inactive_node": inactive_id,
+        "created_premise": created_premise,
+        "claims_imported": claims_imported,
+        "claims_skipped": claims_skipped,
+        "claims_updated": claims_updated,
+        "claims_removed": claims_removed,
+        "claims_retracted": claims_retracted,
+        "claims_unchanged": claims_unchanged,
+        "claims_propagated": claims_propagated,
+        "nogoods_imported": nogoods_imported,
+        "beliefs_added": claims_imported,
+        "beliefs_updated": claims_updated,
+        "beliefs_removed": claims_removed,
+        "beliefs_retracted": claims_retracted,
+        "beliefs_unchanged": claims_unchanged,
+        "beliefs_propagated": claims_propagated,
+    }
+
+
 def _import_claims(network, agent_name, claims, source_path, nogoods):
     """Import normalized claims into the network."""
     prefix = f"{agent_name}:"
@@ -323,6 +392,7 @@ def _import_claims(network, agent_name, claims, source_path, nogoods):
 
     imported = 0
     skipped = 0
+    unchanged = 0
     retracted = 0
     retract_after = []
 
@@ -331,6 +401,7 @@ def _import_claims(network, agent_name, claims, source_path, nogoods):
 
         if node_id in network.nodes:
             skipped += 1
+            unchanged += 1
             continue
 
         justifications = _build_justifications(claim, prefix, inactive_id, agent_name)
@@ -373,17 +444,21 @@ def _import_claims(network, agent_name, claims, source_path, nogoods):
 
     _mark_namespace_updated(network, active_id)
 
-    return {
-        "agent": agent_name,
-        "prefix": prefix,
-        "active_node": active_id,
-        "created_premise": created_premise,
-        "claims_imported": imported,
-        "claims_skipped": skipped,
-        "claims_retracted": retracted,
-        "claims_propagated": propagated,
-        "nogoods_imported": nogoods_imported,
-    }
+    return _agent_result(
+        agent_name=agent_name,
+        prefix=prefix,
+        active_id=active_id,
+        inactive_id=inactive_id,
+        created_premise=created_premise,
+        claims_imported=imported,
+        claims_skipped=skipped,
+        claims_updated=0,
+        claims_removed=0,
+        claims_retracted=retracted,
+        claims_unchanged=unchanged,
+        claims_propagated=propagated,
+        nogoods_imported=nogoods_imported,
+    )
 
 
 def _sync_claims(network, agent_name, claims, source_path, nogoods):
@@ -555,19 +630,21 @@ def _sync_claims(network, agent_name, claims, source_path, nogoods):
     nogoods_imported = _import_nogoods(network, prefix, nogoods)
     _mark_namespace_updated(network, active_id)
 
-    return {
-        "agent": agent_name,
-        "prefix": prefix,
-        "active_node": active_id,
-        "created_premise": created_premise,
-        "beliefs_added": beliefs_added,
-        "beliefs_updated": beliefs_updated,
-        "beliefs_removed": beliefs_removed,
-        "beliefs_retracted": beliefs_retracted,
-        "beliefs_unchanged": beliefs_unchanged,
-        "beliefs_propagated": propagated,
-        "nogoods_imported": nogoods_imported,
-    }
+    return _agent_result(
+        agent_name=agent_name,
+        prefix=prefix,
+        active_id=active_id,
+        inactive_id=inactive_id,
+        created_premise=created_premise,
+        claims_imported=beliefs_added,
+        claims_skipped=0,
+        claims_updated=beliefs_updated,
+        claims_removed=beliefs_removed,
+        claims_retracted=beliefs_retracted,
+        claims_unchanged=beliefs_unchanged,
+        claims_propagated=propagated,
+        nogoods_imported=nogoods_imported,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -594,6 +671,13 @@ def import_agent(
     metadata so recompute_all cannot resurrect them. JSON imports preserve
     justifications on OUT nodes (enabling future resurrection when the remote
     flips to IN); markdown imports strip them (bare premise path).
+
+    Returns a dict with a fixed schema (same keys as sync_agent):
+    {"agent", "prefix", "active_node", "inactive_node", "created_premise",
+     "claims_imported", "claims_skipped", "claims_updated",
+     "claims_removed", "claims_retracted", "claims_unchanged",
+     "claims_propagated", "nogoods_imported"} plus "beliefs_*" aliases
+    (beliefs_added == claims_imported, etc.) for sync-style callers.
     """
     claims = _normalize_markdown(beliefs_text, only_in)
     nogoods = _normalize_nogoods_markdown(nogoods_text)
@@ -632,6 +716,13 @@ def sync_agent(
     - Beliefs removed from remote -> retracted
     - Changed text/justifications/truth values -> updated
     - _retracted flag cleared when remote says IN
+
+    Returns a dict with a fixed schema (same keys as import_agent):
+    {"agent", "prefix", "active_node", "inactive_node", "created_premise",
+     "claims_imported", "claims_skipped", "claims_updated",
+     "claims_removed", "claims_retracted", "claims_unchanged",
+     "claims_propagated", "nogoods_imported"} plus "beliefs_*" aliases
+    (beliefs_added == claims_imported, etc.).
     """
     claims = _normalize_markdown(beliefs_text, only_in)
     nogoods = _normalize_nogoods_markdown(nogoods_text)
