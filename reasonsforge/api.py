@@ -509,7 +509,6 @@ def retract_node(
                                 "surviving_premises": still_in,
                             }
                         )
-                    break
 
         return {
             "changed": changed,
