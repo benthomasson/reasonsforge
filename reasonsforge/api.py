@@ -162,6 +162,10 @@ def list_namespaces(
     Detects namespaces by looking for nodes with ':active' suffix
     that have agent_premise role in metadata.
 
+    Each namespace includes active state, belief counts, ``created_at`` from
+    its active node, and ``updated_at`` from the latest node update. Imports
+    and syncs refresh the active node timestamp.
+
     Returns: {"namespaces": list[dict]}
     """
     if pg_conninfo:
@@ -171,12 +175,26 @@ def list_namespaces(
         for nid, node in sorted(net.nodes.items()):
             if nid.endswith(":active") and node.metadata.get("role") == "agent_premise":
                 ns = nid[: -len(":active")]
-                # Count beliefs in this namespace
-                count = sum(1 for n in net.nodes if n.startswith(f"{ns}:") and n != nid)
-                in_count = sum(
-                    1
-                    for n, nd in net.nodes.items()
-                    if n.startswith(f"{ns}:") and n != nid and nd.truth_value == "IN"
+                infrastructure_ids = {nid, f"{ns}:inactive"}
+                namespace_nodes = [
+                    (member_id, member)
+                    for member_id, member in net.nodes.items()
+                    if member_id.startswith(f"{ns}:")
+                ]
+                beliefs = [
+                    member
+                    for member_id, member in namespace_nodes
+                    if member_id not in infrastructure_ids
+                ]
+                count = len(beliefs)
+                in_count = sum(1 for member in beliefs if member.truth_value == "IN")
+                updated_at = max(
+                    (
+                        member.updated_at
+                        for _, member in namespace_nodes
+                        if member.updated_at
+                    ),
+                    default=node.updated_at or "",
                 )
                 namespaces.append(
                     {
@@ -185,6 +203,8 @@ def list_namespaces(
                         "active": node.truth_value == "IN",
                         "total_beliefs": count,
                         "in_beliefs": in_count,
+                        "created_at": node.created_at or "",
+                        "updated_at": updated_at,
                     }
                 )
         return {"namespaces": namespaces}
@@ -2212,10 +2232,14 @@ def _validate_import_data(data: object) -> dict:
             )
         metadata = node_data.get("metadata", {})
         if not isinstance(metadata, dict):
-            raise ValueError(f"Metadata for imported node {node_id!r} must be an object")
+            raise ValueError(
+                f"Metadata for imported node {node_id!r} must be an object"
+            )
         justifications = node_data.get("justifications", [])
         if not isinstance(justifications, list):
-            raise ValueError(f"Justifications for imported node {node_id!r} must be a list")
+            raise ValueError(
+                f"Justifications for imported node {node_id!r} must be a list"
+            )
         for justification in justifications:
             if not isinstance(justification, dict):
                 raise ValueError(
@@ -2226,7 +2250,9 @@ def _validate_import_data(data: object) -> dict:
             if not isinstance(justification.get("content_hash", ""), str):
                 raise ValueError("Justification content_hash must be a string")
             if "type" not in justification:
-                raise ValueError(f"Justification for imported node {node_id!r} has no type")
+                raise ValueError(
+                    f"Justification for imported node {node_id!r} has no type"
+                )
             Justification(
                 type=justification["type"],
                 antecedents=justification.get("antecedents", []),
@@ -2246,7 +2272,9 @@ def _validate_import_data(data: object) -> dict:
         if not isinstance(nogood_nodes, list) or not all(
             isinstance(node, str) and node for node in nogood_nodes
         ):
-            raise ValueError("Imported nogood nodes must be a list of non-empty strings")
+            raise ValueError(
+                "Imported nogood nodes must be a list of non-empty strings"
+            )
     return data
 
 
@@ -5231,9 +5259,7 @@ def review_beliefs(
     insufficient = sum(1 for r in results if not r.get("sufficient", True))
     unnecessary = sum(1 for r in results if not r.get("necessary", True))
     reviewed_ids = {
-        result_id
-        for r in results
-        if (result_id := _review_result_id(r)) is not None
+        result_id for r in results if (result_id := _review_result_id(r)) is not None
     }
     complete = reviewed_ids >= set(review_ids)
 

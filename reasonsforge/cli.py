@@ -4576,11 +4576,17 @@ def cmd_namespaces(args):
             "No namespaces found. Use --namespace/-n with 'add' or 'import-agent' to create one."
         )
         return
+
     for ns in result["namespaces"]:
         status = "ACTIVE" if ns["active"] else "INACTIVE"
+        updated_at = ns.get("updated_at") or "unknown"
+
         print(
-            f"  {ns['namespace']:30s} {status:8s} {ns['in_beliefs']:3d} IN / {ns['total_beliefs']} total"
+            f"  {ns['namespace']:30s} {status:8s} "
+            f"{ns['in_beliefs']:7d} IN / {ns['total_beliefs']:7d} total  "
+            f"updated {updated_at:35s}"
         )
+
     print(f"\n{len(result['namespaces'])} namespace(s)")
 
 

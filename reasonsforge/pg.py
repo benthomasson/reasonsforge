@@ -2301,7 +2301,6 @@ class PgApi:
         return {"culprits": culprits}
 
     def explain_node(self, node_id, visible_to=None):
-
         with self.conn.cursor() as cur:
             steps = self._explain_recursive(cur, node_id, visible_to, set())
         return {"steps": steps}
@@ -2381,7 +2380,7 @@ class PgApi:
         pid = self.project_id
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT id, truth_value FROM rms_nodes "
+                "SELECT id, truth_value, created_at FROM rms_nodes "
                 "WHERE project_id = %s AND id LIKE '%%:active' "
                 "AND metadata->>'role' = 'agent_premise' "
                 "ORDER BY id",
@@ -2390,16 +2389,25 @@ class PgApi:
             ns_rows = cur.fetchall()
 
             namespaces = []
-            for active_id, tv in ns_rows:
+            for active_id, tv, created_at in ns_rows:
                 ns = active_id[: -len(":active")]
                 cur.execute(
-                    "SELECT COUNT(*), "
-                    "COUNT(*) FILTER (WHERE truth_value = 'IN') "
+                    "SELECT COUNT(*) FILTER (WHERE id NOT IN (%s, %s)), "
+                    "COUNT(*) FILTER (WHERE truth_value = 'IN' "
+                    "AND id NOT IN (%s, %s)), MAX(updated_at) "
                     "FROM rms_nodes "
-                    "WHERE project_id = %s AND id LIKE %s AND id != %s",
-                    (pid, f"{ns}:%", active_id),
+                    "WHERE project_id = %s AND id LIKE %s",
+                    (
+                        active_id,
+                        f"{ns}:inactive",
+                        active_id,
+                        f"{ns}:inactive",
+                        pid,
+                        f"{ns}:%",
+                    ),
                 )
-                total, in_count = cur.fetchone()
+                total, in_count, latest_updated_at = cur.fetchone()
+                latest_updated_at = latest_updated_at or created_at
                 namespaces.append(
                     {
                         "namespace": ns,
@@ -2407,10 +2415,30 @@ class PgApi:
                         "active": tv == "IN",
                         "total_beliefs": total,
                         "in_beliefs": in_count,
+                        "created_at": (
+                            created_at.isoformat()
+                            if hasattr(created_at, "isoformat")
+                            else created_at or ""
+                        ),
+                        "updated_at": (
+                            latest_updated_at.isoformat()
+                            if hasattr(latest_updated_at, "isoformat")
+                            else latest_updated_at or ""
+                        ),
                     }
                 )
 
         return {"namespaces": namespaces}
+
+    def _touch_namespace(self, active_id):
+        """Record the latest import/sync time on a namespace's active node."""
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "UPDATE rms_nodes SET updated_at = now() "
+                "WHERE id = %s AND project_id = %s",
+                (active_id, self.project_id),
+            )
+        self.conn.commit()
 
     # ── Import operations ──────────────────────────────────────
 
@@ -2630,7 +2658,9 @@ class PgApi:
         # Match the in-memory importer: a missing or empty schema version is
         # treated as the current format, including for legacy projects whose
         # metadata predates schema_version.
-        frontmatter["schema_version"] = frontmatter.get("schema_version") or SCHEMA_VERSION
+        frontmatter["schema_version"] = (
+            frontmatter.get("schema_version") or SCHEMA_VERSION
+        )
         with self.conn.cursor() as cur:
             for key in ("schema_version", "project_name", "created_at"):
                 if frontmatter.get(key):
@@ -2922,6 +2952,7 @@ class PgApi:
             self.propagate()
 
         nogoods_imported = self._import_agent_nogoods(prefix=prefix, nogoods=nogoods)
+        self._touch_namespace(active_id)
 
         return {
             "agent": agent_name,
@@ -3279,6 +3310,7 @@ class PgApi:
             self.propagate()
 
         nogoods_imported = self._import_agent_nogoods(prefix=prefix, nogoods=nogoods)
+        self._touch_namespace(active_id)
 
         return {
             "agent": agent_name,

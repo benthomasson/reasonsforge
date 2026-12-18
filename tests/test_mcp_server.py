@@ -15,6 +15,20 @@ from reasonsforge import api
 from reasonsforge import mcp_server
 
 
+@pytest.fixture(autouse=True)
+def reset_mcp_loggers():
+    yield
+    loggers = (mcp_server._logger, mcp_server._tool_logger)
+    handlers = {handler for logger in loggers for handler in logger.handlers}
+    for logger in loggers:
+        logger.handlers.clear()
+        logger.setLevel(logging.NOTSET)
+        logger.propagate = True
+        logger.disabled = False
+    for handler in handlers:
+        handler.close()
+
+
 @pytest.fixture
 def db(tmp_path):
     db_path = str(tmp_path / "test.db")
@@ -81,7 +95,7 @@ class TestGetDb:
 class TestToolCallLogging:
     def test_logs_tool_name_and_duration_without_arguments(self, db, caplog, capsys):
         query = "true"
-        with caplog.at_level(logging.INFO, logger=mcp_server._logger.name):
+        with caplog.at_level(logging.INFO, logger=mcp_server._tool_logger.name):
             result = mcp_server.search(query)
 
         assert "premise-a" in result or "premise-b" in result
@@ -100,9 +114,26 @@ class TestToolCallLogging:
         assert query not in caplog.text
         assert capsys.readouterr().out == ""
 
+    @pytest.mark.parametrize("level", ["WARNING", "ERROR"])
+    def test_tool_call_summary_survives_high_configured_level(
+        self, db, tmp_path, capsys, level
+    ):
+        mcp_server._configure_logging(level, log_dir=str(tmp_path))
+        mcp_server.search("true")
+
+        log_path = tmp_path / (
+            f"reasonsforge-mcp-{os.getpid()}-{mcp_server._utc_log_date()}.log"
+        )
+        log_text = log_path.read_text()
+        assert "tool_call_started" in log_text
+        assert "tool_call_finished" in log_text
+        assert "tool_call_arguments" not in log_text
+        assert "tool_call_result" not in log_text
+        assert capsys.readouterr().out == ""
+
     def test_response_size_reports_utf8_bytes(self, db, caplog):
         with (
-            caplog.at_level(logging.INFO, logger=mcp_server._logger.name),
+            caplog.at_level(logging.INFO, logger=mcp_server._tool_logger.name),
             patch.object(api, "search", return_value="💡"),
         ):
             result = mcp_server.search("unicode")
@@ -117,7 +148,7 @@ class TestToolCallLogging:
         assert "response_bytes=4" in finished
 
     def test_debug_logs_arguments_and_result(self, db, caplog):
-        with caplog.at_level(logging.DEBUG, logger=mcp_server._logger.name):
+        with caplog.at_level(logging.DEBUG, logger=mcp_server._tool_logger.name):
             result = mcp_server.search("true", output_format="names-only")
 
         messages = [record.getMessage() for record in caplog.records]
@@ -133,7 +164,7 @@ class TestToolCallLogging:
 
     def test_logs_returned_tool_error(self, db, caplog):
         with (
-            caplog.at_level(logging.INFO, logger=mcp_server._logger.name),
+            caplog.at_level(logging.INFO, logger=mcp_server._tool_logger.name),
             patch.object(api, "search", side_effect=RuntimeError("search failed")),
         ):
             mcp_server.search("test")
@@ -147,6 +178,11 @@ class TestMain:
         log_dir = tmp_path / "logs"
         log_date = "2026-12-12"
         monkeypatch.setattr(mcp_server, "_utc_log_date", lambda: log_date)
+        monkeypatch.setattr(
+            mcp_server,
+            "_build_identity",
+            lambda: ("0.74.0", "abc123def456"),
+        )
         monkeypatch.setattr(
             sys,
             "argv",
@@ -172,6 +208,8 @@ class TestMain:
             assert os.path.abspath(str(db_path)) in log_text
             assert "log_level=INFO" in log_text
             assert f"log_destination={log_dir}" in log_text
+            assert "version=0.74.0" in log_text
+            assert "git_sha=abc123def456" in log_text
             assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", log_text)
             assert capsys.readouterr().out == ""
         finally:
@@ -182,6 +220,38 @@ class TestMain:
             mcp_server._logger.propagate = True
             mcp_server._logger.disabled = False
             mcp_server._db = None
+
+    @pytest.mark.parametrize("level", ["WARNING", "ERROR"])
+    def test_startup_lists_tools_at_high_log_levels(self, tmp_path, monkeypatch, level):
+        log_dir = tmp_path / "logs"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "reasonsforge-mcp",
+                "--db",
+                str(tmp_path / "experts.db"),
+                "--log-level",
+                level,
+                "--log-dir",
+                str(log_dir),
+            ],
+        )
+        monkeypatch.setattr(
+            mcp_server, "_build_identity", lambda: ("0.74.0", "abc123def456")
+        )
+
+        with patch.object(mcp_server.mcp, "run"):
+            mcp_server.main()
+
+        log_path = log_dir / (
+            f"reasonsforge-mcp-{os.getpid()}-{mcp_server._utc_log_date()}.log"
+        )
+        log_text = log_path.read_text()
+        assert f"{level} server_started" in log_text
+        assert "mcp_tools_registered" in log_text
+        assert "list_namespaces" in log_text
+        assert "search" in log_text
 
     def test_file_logs_roll_by_utc_date_and_process(self, tmp_path, monkeypatch):
         dates = iter(["2026-12-11", "2026-12-12", "2026-12-11"])
@@ -365,6 +435,90 @@ class TestListBeliefsTool:
     def test_empty_status_means_all(self, db):
         result = json.loads(mcp_server.list_beliefs(status=""))
         assert len(result["nodes"]) == 3
+
+
+class TestListNamespacesTool:
+    def test_empty_database(self, db):
+        result = json.loads(mcp_server.list_namespaces())
+        assert result == {"namespaces": []}
+
+    def test_lists_expert_counts_and_active_state(self, db, tmp_path):
+        beliefs = tmp_path / "beliefs.md"
+        beliefs.write_text(
+            """\
+# Belief Registry
+
+## Claims
+
+### first-fact [IN] OBSERVATION
+First expert fact
+
+### second-fact [IN] OBSERVATION
+Second expert fact
+"""
+        )
+        api.import_agent("python-expert", str(beliefs), db_path=db)
+
+        result = json.loads(mcp_server.list_namespaces())
+        namespace = result["namespaces"][0]
+        assert namespace["namespace"] == "python-expert"
+        assert namespace["active_node"] == "python-expert:active"
+        assert namespace["active"] is True
+        assert namespace["total_beliefs"] == 2
+        assert namespace["in_beliefs"] == 2
+        assert namespace["created_at"]
+        assert namespace["updated_at"]
+
+        api.retract_node("python-expert:active", db_path=db)
+        namespace = json.loads(mcp_server.list_namespaces())["namespaces"][0]
+        assert namespace["active"] is False
+        assert namespace["total_beliefs"] == 2
+        assert namespace["in_beliefs"] == 0
+
+    def test_timestamps_track_expert_import_and_sync(self, db, tmp_path, monkeypatch):
+        from reasonsforge import import_agent as import_agent_module
+
+        beliefs = tmp_path / "beliefs.md"
+        beliefs.write_text(
+            """\
+# Belief Registry
+
+## Claims
+
+### first-fact [IN] OBSERVATION
+First version
+"""
+        )
+        timestamps = iter(["2999-01-01T00:00:00+00:00", "3000-01-01T00:00:00+00:00"])
+        monkeypatch.setattr(
+            import_agent_module, "_utc_timestamp", lambda: next(timestamps)
+        )
+
+        api.import_agent("timed-expert", str(beliefs), db_path=db)
+        namespace = json.loads(mcp_server.list_namespaces())["namespaces"][0]
+        assert namespace["created_at"]
+        assert namespace["updated_at"] == "2999-01-01T00:00:00+00:00"
+
+        beliefs.write_text(
+            """\
+# Belief Registry
+
+## Claims
+
+### first-fact [IN] OBSERVATION
+Updated version
+"""
+        )
+        api.sync_agent("timed-expert", str(beliefs), db_path=db)
+        namespace = json.loads(mcp_server.list_namespaces())["namespaces"][0]
+        assert namespace["updated_at"] == "3000-01-01T00:00:00+00:00"
+
+    def test_failure_returns_error(self, db):
+        with patch.object(
+            api, "list_namespaces", side_effect=RuntimeError("namespace list failed")
+        ):
+            result = json.loads(mcp_server.list_namespaces())
+        assert result == {"error": "namespace list failed"}
 
 
 class TestAddTool:
