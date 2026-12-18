@@ -63,7 +63,7 @@ def _build_structured_report(
         for rp in sorted(retracted_premises, key=lambda r: -r["dependent_count"]):
             dep = rp["dependent_count"]
             impact = f"{dep} dependent(s)" if dep else "no dependents"
-            text = rp["text"][:80].replace("|", "\\|")
+            text = rp["text"].replace("|", "\\|")
             reason = rp["retract_reason"].replace("|", "\\|")
             lines.append(f"| `{rp['id']}` — {text} | {impact} | {reason} |")
         lines.append("")
@@ -87,7 +87,7 @@ def _build_structured_report(
             )
             lines.append("")
             for g in sorted(gated, key=lambda g: g["id"]):
-                lines.append(f"- `{g['id']}`: {g['text'][:100]}")
+                lines.append(f"- `{g['id']}`: {g['text']}")
             lines.append("")
     elif not retracted_premises:
         lines.append("No blockers or retracted premises found.")
