@@ -242,9 +242,31 @@ class TestDanglingDependentEdgeCases:
         ghost_warnings = [w for w in warnings if w["target"] == "ghost"]
         assert len(ghost_warnings) >= 1
 
+    def test_dangling_id_added_to_visited(self):
+        """A dangling ID is added to the visited set, so the same dangling
+        reference is warned about only once per propagation run even when
+        referenced as a dependent of multiple changed nodes."""
+        net = Network()
+        net.add_node("a", "premise A")
+        net.add_node(
+            "b",
+            "derived B",
+            justifications=[
+                Justification(type="SL", antecedents=["a"]),
+            ],
+        )
+        # Both a and b (b changes during the same propagation run) list
+        # the same ghost as a dependent.
+        net.nodes["a"].dependents.add("ghost")
+        net.nodes["b"].dependents.add("ghost")
+        net.retract("a")
+        warnings = [w for w in net.log if w["action"] == "warn" and w["target"] == "ghost"]
+        assert len(warnings) == 1, "dangling ID should be visited-marked, not re-warned"
+
     def test_dangling_does_not_enter_visited(self):
-        """A dangling ID should not be added to the visited set, so if
-        it later becomes a real node, it wouldn't be incorrectly skipped."""
+        """A dangling ID is added to visited only for the duration of one
+        propagation call, so if a node with that ID is created later it
+        propagates normally instead of being skipped as already-visited."""
         net = Network()
         net.add_node("a", "premise A")
         net.nodes["a"].dependents.add("ghost")
