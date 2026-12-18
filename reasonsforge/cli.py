@@ -3101,6 +3101,24 @@ def cmd_review_premises(args):
 
     reviews = result["results"]
     if not reviews:
+        if args.dry_run:
+            print(
+                "Dry run: no review performed. "
+                f"Would review {result['would_review']} of "
+                f"{result['total_premises']} premises "
+                f"({result['skipped_no_source']} skipped, no source)."
+            )
+            if report_path is not None:
+                report = _build_report(
+                    reviews,
+                    "dry_run",
+                    total_premises=result["total_premises"],
+                    skipped=result["skipped_no_source"],
+                )
+                report["would_review"] = result["would_review"]
+                report_path.write_text(json.dumps(report, indent=2))
+                print(f"  Report: {report_path}")
+            return
         print("No premises to review (no premises with resolvable sources found).")
         cost = format_cost_summary()
         if cost:
@@ -6067,7 +6085,9 @@ def main():
         "--sample", type=int, default=None, help="Randomly sample N premises to review"
     )
     p.add_argument(
-        "--dry-run", action="store_true", help="Report findings without taking action"
+        "--dry-run",
+        action="store_true",
+        help="Show what would be reviewed without calling the LLM (no cost, no writes)",
     )
     p.add_argument(
         "--auto-retract", action="store_true", help="Retract premises found inaccurate"

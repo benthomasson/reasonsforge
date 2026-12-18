@@ -142,18 +142,26 @@ def review_premises(
 
     Args:
         nodes: Dict of node_id -> node data from export_network().
-        premise_ids: List of premise IDs to review.
+        premise_ids: List of premise IDs to review. Duplicates are ignored —
+        each premise is reviewed (and billed) at most once per run.
         source_contents: Dict of source_path -> file content string.
         model: LLM model to use for review.
         timeout: LLM timeout in seconds.
-        batch_size: Number of premises per LLM call.
+        batch_size: Number of premises per LLM call. Must be > 0.
         on_batch: Callback(all_results) after each batch.
         parallel: Number of concurrent workers (0 = sequential).
 
     Returns: list of review result dicts.
     """
+    if batch_size is None or batch_size <= 0:
+        raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
+
     if not premise_ids:
         return []
+
+    # Deduplicate while preserving order so a requested premise is never
+    # reviewed (or billed) more than once per run.
+    premise_ids = list(dict.fromkeys(premise_ids))
 
     source_for_premise = {}
     for pid in premise_ids:

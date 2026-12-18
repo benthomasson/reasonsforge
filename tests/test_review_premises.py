@@ -190,6 +190,108 @@ class TestReviewPremisesBatchLoop:
             results = review_premises(nodes, ["obs-1"], source_contents)
         assert results == []
 
+    def test_duplicate_ids_reviewed_once(self):
+        """Duplicate premise IDs must not be reviewed or billed twice."""
+        nodes = {
+            "obs-1": {"text": "Claim A", "source": "doc.md", "truth_value": "IN"},
+            "obs-2": {"text": "Claim B", "source": "doc.md", "truth_value": "IN"},
+        }
+        source_contents = {"doc.md": "Source content."}
+        llm_response = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+                {
+                    "id": "obs-2",
+                    "accurate": True,
+                    "well_scoped": True,
+                    "error_type": None,
+                    "comment": "ok",
+                },
+            ]
+        )
+        mock_result = type(
+            "R", (), {"returncode": 0, "stdout": llm_response, "stderr": ""}
+        )()
+
+        def mock_run(*args, **kwargs):
+            prompt = kwargs.get("input", "")
+            assert prompt.count("### obs-1") == 1, "duplicate premise in prompt"
+            assert prompt.count("### obs-2") == 1, "duplicate premise in prompt"
+            return mock_result
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run) as mock_invoke,
+        ):
+            results = review_premises(
+                nodes,
+                ["obs-1", "obs-2", "obs-1", "obs-1"],
+                source_contents,
+            )
+        assert mock_invoke.call_count == 1
+        assert len(results) == 2
+        assert {r["id"] for r in results} == {"obs-1", "obs-2"}
+
+    def test_duplicate_ids_within_batch_size(self):
+        """Duplicates must be collapsed before batching so one LLM call covers all."""
+        nodes = {
+            f"obs-{i}": {"text": f"Claim {i}", "source": "doc.md", "truth_value": "IN"}
+            for i in range(3)
+        }
+        source_contents = {"doc.md": "Content."}
+        mock_result = type(
+            "R",
+            (),
+            {
+                "returncode": 0,
+                "stdout": json.dumps(
+                    [
+                        {
+                            "id": f"obs-{i}",
+                            "accurate": True,
+                            "well_scoped": True,
+                            "error_type": None,
+                            "comment": "ok",
+                        }
+                        for i in range(3)
+                    ]
+                ),
+                "stderr": "",
+            },
+        )()
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result) as mock_invoke,
+        ):
+            results = review_premises(
+                nodes,
+                ["obs-0", "obs-0", "obs-1", "obs-1", "obs-2"],
+                source_contents,
+                batch_size=5,
+            )
+        assert mock_invoke.call_count == 1
+        assert len(results) == 3
+
+    def test_zero_batch_size_raises(self):
+        nodes = {
+            "obs-1": {"text": "A", "source": "a.md", "truth_value": "IN"},
+        }
+        with pytest.raises(ValueError, match="batch_size"):
+            review_premises(nodes, ["obs-1"], {"a.md": "content"}, batch_size=0)
+
+    def test_negative_batch_size_raises(self):
+        nodes = {
+            "obs-1": {"text": "A", "source": "a.md", "truth_value": "IN"},
+        }
+        with pytest.raises(ValueError, match="batch_size"):
+            review_premises(nodes, ["obs-1"], {"a.md": "content"}, batch_size=-2)
+
 
 class TestApiReviewPremises:
     @pytest.fixture
@@ -237,10 +339,35 @@ class TestApiReviewPremises:
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
             patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
         ):
-            result = api.review_premises(dry_run=True, db_path=db_with_premises)
+            result = api.review_premises(db_path=db_with_premises)
         reviewed_ids = {r["id"] for r in result["results"]}
         assert "derived-1" not in reviewed_ids
         assert result["total_premises"] == 2
+
+    def test_dry_run_does_not_invoke_llm(self, db_with_premises):
+        """dry_run=True must be cost-free: no LLM call, no verdicts, no writes."""
+        with (
+            patch(
+                "reasonsforge.review_premises.invoke_model",
+                side_effect=AssertionError("LLM must not be called in dry run"),
+            ) as mock_invoke,
+        ):
+            result = api.review_premises(dry_run=True, db_path=db_with_premises)
+        mock_invoke.assert_not_called()
+        assert result["results"] == []
+        assert result["reviewed"] == 0
+        assert result["inaccurate"] == 0
+        assert result["overgeneralized"] == 0
+        assert result["total_premises"] == 2
+        assert result["would_review"] == 2
+        assert result["skipped_no_source"] == 0
+        assert result["dry_run"] is True
+
+        net = api.export_network(db_path=db_with_premises)
+        for nid in ("obs-1", "obs-2"):
+            assert "premise_review_result" not in net["nodes"][nid].get(
+                "metadata", {}
+            )
 
     def test_skips_premises_without_source(self, tmp_path):
         db = str(tmp_path / "test.db")
@@ -270,7 +397,7 @@ class TestApiReviewPremises:
             patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
         ):
             result = api.review_premises(
-                belief_ids=["obs-1"], dry_run=True, db_path=db_with_premises
+                belief_ids=["obs-1"], db_path=db_with_premises
             )
         assert result["reviewed"] == 1
 
@@ -293,9 +420,7 @@ class TestApiReviewPremises:
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
             patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
         ):
-            result = api.review_premises(
-                sample=1, dry_run=True, db_path=db_with_premises
-            )
+            result = api.review_premises(sample=1, db_path=db_with_premises)
         assert result["reviewed"] == 1
 
     def test_stores_metadata(self, db_with_premises):
@@ -333,7 +458,8 @@ class TestApiReviewPremises:
         assert obs2["metadata"]["premise_review_result"] == "pass"
         assert "last_premise_reviewed" in obs1["metadata"]
 
-    def test_dry_run_no_metadata(self, db_with_premises):
+    def test_write_metadata_false_no_metadata(self, db_with_premises):
+        """write_metadata=False reviews via the LLM but writes nothing."""
         llm_response = json.dumps(
             [
                 {
@@ -359,7 +485,10 @@ class TestApiReviewPremises:
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
             patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
         ):
-            api.review_premises(dry_run=True, db_path=db_with_premises)
+            result = api.review_premises(
+                write_metadata=False, db_path=db_with_premises
+            )
+        assert result["reviewed"] == 2
 
         net = api.export_network(db_path=db_with_premises)
         assert "premise_review_result" not in net["nodes"]["obs-1"].get("metadata", {})
@@ -390,7 +519,7 @@ class TestApiReviewPremises:
             patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
             patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
         ):
-            result = api.review_premises(dry_run=True, db_path=db_with_premises)
+            result = api.review_premises(db_path=db_with_premises)
         assert result["inaccurate"] == 1
         assert result["overgeneralized"] == 1
         assert result["reviewed"] == 2
@@ -406,3 +535,67 @@ class TestCliDispatch:
         from reasonsforge import cli
 
         assert callable(cli.cmd_review_premises)
+
+
+class TestCliReviewPremisesDryRun:
+    def test_cli_dry_run_no_llm(self, tmp_path, capsys):
+        """CLI --dry-run must not invoke the LLM or write review metadata."""
+        import json as json_mod
+
+        from types import SimpleNamespace
+
+        db = str(tmp_path / "test.db")
+        source_file = tmp_path / "entry.md"
+        source_file.write_text("The system uses PostgreSQL for storage.")
+
+        api.init_db(db_path=db)
+        api.add_node(
+            "obs-1", "PostgreSQL is used", source=str(source_file), db_path=db
+        )
+        api.add_node(
+            "obs-2", "Redis is used", source=str(source_file), db_path=db
+        )
+
+        from reasonsforge import cli
+
+        args = SimpleNamespace(
+            ids=[],
+            model="claude",
+            timeout=300,
+            sample=None,
+            dry_run=True,
+            visible_to=None,
+            report_dir=str(tmp_path / "reviews"),
+            no_report=False,
+            parallel=0,
+            auto_retract=False,
+            db=db,
+        )
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch(
+                "reasonsforge.llm.subprocess.run",
+                side_effect=AssertionError("LLM must not be called in dry run"),
+            ) as mr,
+        ):
+            cli.cmd_review_premises(args)
+        mr.assert_not_called()
+
+        out = capsys.readouterr().out
+        assert "Dry run" in out
+        assert "Would review 2 of 2 premises" in out
+
+        reports = sorted((tmp_path / "reviews").glob("*.json"))
+        assert reports, "expected a report file"
+        report = json_mod.loads(reports[-1].read_text())
+        assert report["status"] == "dry_run"
+        assert report["would_review"] == 2
+        assert report["reviewed"] == 0
+        assert report["results"] == []
+
+        net = api.export_network(db_path=db)
+        for nid in ("obs-1", "obs-2"):
+            assert "premise_review_result" not in net["nodes"][nid].get(
+                "metadata", {}
+            )

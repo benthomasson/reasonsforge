@@ -405,6 +405,62 @@ class TestApiRepairPremises:
         with pytest.raises(ValueError, match="Either review_file or belief_ids"):
             api.repair_premises()
 
+    def test_belief_ids_inline_review_repairs(self, tmp_path):
+        """belief_ids mode re-reviews inline (LLM) then repairs, without
+        persisting review metadata."""
+        db = str(tmp_path / "test.db")
+        source_file = tmp_path / "entry.md"
+        source_file.write_text("The system uses PostgreSQL for storage.")
+
+        api.init_db(db_path=db)
+        api.add_node(
+            "obs-1", "Redis is used for storage", source=str(source_file), db_path=db
+        )
+
+        review_resp = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "accurate": False,
+                    "well_scoped": True,
+                    "error_type": "misread_source",
+                    "comment": "Source says PostgreSQL",
+                }
+            ]
+        )
+        repair_resp = json.dumps(
+            [
+                {
+                    "id": "obs-1",
+                    "action": "rewrite",
+                    "corrected_text": "PostgreSQL is used for storage",
+                    "rationale": "matches source",
+                }
+            ]
+        )
+
+        def mock_run(*args, **kwargs):
+            prompt = kwargs.get("input", "")
+            if "auditing premises" in prompt:
+                resp = review_resp
+            else:
+                resp = repair_resp
+            return type("R", (), {"returncode": 0, "stdout": resp, "stderr": ""})()
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", side_effect=mock_run),
+        ):
+            result = api.repair_premises(belief_ids=["obs-1"], db_path=db)
+
+        assert result["total_inaccurate"] == 1
+        assert result["rewritten"] == 1
+        # Review metadata is not persisted by the inline review.
+        net = api.export_network(db_path=db)
+        assert "premise_review_result" not in net["nodes"]["obs-1"].get(
+            "metadata", {}
+        )
+
     def test_no_inaccurate_returns_empty(self, tmp_path):
         db = str(tmp_path / "test.db")
         api.init_db(db_path=db)
