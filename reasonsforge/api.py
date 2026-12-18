@@ -2846,6 +2846,7 @@ def import_hf(
     db_path: str = DEFAULT_DB,
     pg_conninfo=None,
     project_id=None,
+    revision: str = "main",
 ) -> dict:
     """Download network.json from a HuggingFace repo and import it.
 
@@ -2853,6 +2854,7 @@ def import_hf(
         repo_id: HuggingFace repo ID (user/repo) or full URL
         init: Initialize reasons.db before import if it doesn't exist
         token: Optional HuggingFace auth token
+        revision: Branch, tag, or commit SHA to fetch (default: "main")
 
     Returns: {"nodes_imported": int, "nogoods_imported": int, "repo_id": str}
     """
@@ -2861,7 +2863,7 @@ def import_hf(
 
     from .hf import download_network
 
-    json_str = download_network(repo_id, token=token)
+    json_str = download_network(repo_id, token=token, revision=revision)
 
     db_exists = Path(db_path).exists()
     if not db_exists and (init or not pg_conninfo):

@@ -148,6 +148,23 @@ class TestDownloadNetwork:
             req.full_url == "https://huggingface.co/user/repo/resolve/main/network.json"
         )
 
+    @patch("reasonsforge.hf.urlopen")
+    def test_custom_branch(self, mock_urlopen):
+        mock_urlopen.return_value = _mock_response(SAMPLE_NETWORK)
+        download_network("user/repo", token="tok", revision="dev")
+        req = mock_urlopen.call_args[0][0]
+        assert req.full_url == "https://huggingface.co/user/repo/resolve/dev/network.json"
+
+    @patch("reasonsforge.hf.urlopen")
+    def test_custom_commit_sha(self, mock_urlopen):
+        mock_urlopen.return_value = _mock_response(SAMPLE_NETWORK)
+        download_network("user/repo", token="tok", revision="a1b2c3d4e5f6")
+        req = mock_urlopen.call_args[0][0]
+        assert (
+            req.full_url
+            == "https://huggingface.co/user/repo/resolve/a1b2c3d4e5f6/network.json"
+        )
+
 
 class TestImportHfApi:
     @patch("reasonsforge.hf.urlopen")
@@ -194,3 +211,26 @@ class TestImportHfApi:
         )
         assert result["nodes_imported"] == 2
         assert result["repo_id"] == "user/repo"
+
+    @patch("reasonsforge.hf.urlopen")
+    def test_import_hf_with_revision(self, mock_urlopen, tmp_path):
+        mock_urlopen.return_value = _mock_response(SAMPLE_NETWORK)
+        db = str(tmp_path / "test.db")
+        result = api.import_hf(
+            "user/repo", init=True, token="tok", db_path=db, revision="v1.2.0"
+        )
+        assert result["nodes_imported"] == 2
+        req = mock_urlopen.call_args[0][0]
+        assert (
+            req.full_url == "https://huggingface.co/user/repo/resolve/v1.2.0/network.json"
+        )
+
+    @patch("reasonsforge.hf.urlopen")
+    def test_import_hf_default_revision_is_main(self, mock_urlopen, tmp_path):
+        mock_urlopen.return_value = _mock_response(SAMPLE_NETWORK)
+        db = str(tmp_path / "test.db")
+        api.import_hf("user/repo", init=True, token="tok", db_path=db)
+        req = mock_urlopen.call_args[0][0]
+        assert (
+            req.full_url == "https://huggingface.co/user/repo/resolve/main/network.json"
+        )
