@@ -54,6 +54,11 @@ Rules:
 - Return one object per belief reviewed, in the same order as presented.
 - A belief may have multiple justifications (alternative support paths).
   It is valid if ANY justification is sound. Evaluate each independently.
+- Each antecedent and each "Unless" (outlist) node is annotated with its
+  current truth value. Consult this gate state when judging validity:
+  a justification is only satisfied while all of its antecedents are IN
+  AND all of its outlist ("Unless") nodes are OUT. An outlist node that is
+  currently IN is an active blocker that gates the conclusion.
 - "unnecessary_antecedents" should be empty [] if all are necessary.
 - "comment" should be a single sentence explaining the most important finding.
 - Be rigorous: a conclusion that sounds reasonable but doesn't follow
@@ -136,6 +141,43 @@ def classify_defeat_reason(defeater_text, defeated_text, model, timeout):
     return ""
 
 
+def active_blockers(justification, nodes):
+    """Return outlist node IDs that are currently IN (active gates/blockers).
+
+    A justification is only satisfied while every outlist node is OUT.
+    An outlist node whose truth value is IN is an active blocker that
+    gates (defeats) the conclusion.
+    """
+    blockers = []
+    for out_id in justification.get("outlist", []):
+        out_node = nodes.get(out_id)
+        if out_node and out_node.get("truth_value") == "IN":
+            blockers.append(out_id)
+    return blockers
+
+
+def belief_gate_state(node_id, nodes):
+    """Consult blocker/gate state for one belief.
+
+    Returns {"gated": bool, "blockers": [ids]} where `gated` is True when
+    every justification is blocked by at least one IN outlist node.
+    """
+    node = nodes.get(node_id) or {}
+    all_blockers = set()
+    justification_count = 0
+    blocked_count = 0
+    for j in node.get("justifications", []):
+        justification_count += 1
+        blockers = active_blockers(j, nodes)
+        if blockers:
+            blocked_count += 1
+            all_blockers.update(blockers)
+    return {
+        "gated": justification_count > 0 and blocked_count == justification_count,
+        "blockers": sorted(all_blockers),
+    }
+
+
 def format_belief_for_review(node_id, nodes):
     """Format one derived belief with antecedent texts for LLM review."""
     node = nodes.get(node_id)
@@ -144,6 +186,7 @@ def format_belief_for_review(node_id, nodes):
 
     lines = [f"### {node_id}"]
     lines.append(f"Claim: {node.get('text', '')}")
+    lines.append(f"Truth value: {node.get('truth_value', '')}")
 
     justs = node.get("justifications", [])
     for ji, j in enumerate(justs):
@@ -159,7 +202,12 @@ def format_belief_for_review(node_id, nodes):
             for ant_id in antecedents:
                 ant_node = nodes.get(ant_id)
                 if ant_node:
-                    lines.append(f"- {ant_id}: {ant_node.get('text', '')}")
+                    ant_status = (
+                        " [currently IN]"
+                        if ant_node.get("truth_value") == "IN"
+                        else " [currently OUT]"
+                    )
+                    lines.append(f"- {ant_id}: {ant_node.get('text', '')}{ant_status}")
                 else:
                     lines.append(f"- {ant_id}: (not found in network)")
 
@@ -168,7 +216,16 @@ def format_belief_for_review(node_id, nodes):
             for out_id in outlist:
                 out_node = nodes.get(out_id)
                 if out_node:
-                    lines.append(f"- {out_id}: {out_node.get('text', '')}")
+                    if out_node.get("truth_value") == "IN":
+                        lines.append(
+                            f"- {out_id}: {out_node.get('text', '')}"
+                            " [currently IN — GATE VIOLATED: active blocker]"
+                        )
+                    else:
+                        lines.append(
+                            f"- {out_id}: {out_node.get('text', '')}"
+                            " [currently OUT — gate satisfied]"
+                        )
                 else:
                     lines.append(f"- {out_id}: (not found in network)")
 
@@ -225,6 +282,12 @@ def review_beliefs(
     on_batch=None,
 ):
     """Review derived beliefs for validity, sufficiency, and necessity.
+
+    Also consults blocker/gate state: each result carries `gated` (bool)
+    and `blockers` (list of IN outlist node IDs) computed from the
+    network's outlist truth values, and the prompt presents each
+    antecedent/outlist node's current truth value so the LLM can take
+    active gates into account.
 
     Args:
         nodes: Dict of node_id -> node data from export_network().
@@ -291,6 +354,8 @@ def review_beliefs(
             for result in results:
                 results_by_id.setdefault(result["id"], []).append(result)
             results = [results_by_id[nid].pop(0) for nid in batch]
+            for result in results:
+                result.update(belief_gate_state(result["id"], nodes))
             all_results.extend(results)
             if on_batch is not None:
                 on_batch(all_results)
