@@ -112,6 +112,27 @@ class TestParseJustificationReview:
         results = parse_justification_review(response)
         assert results[0]["classification"] == "ANY"
 
+    def test_parse_rejects_unknown_classification(self):
+        response = json.dumps(
+            [
+                {"id": "x", "classification": "SOMETIMES"},
+                {"id": "y", "classification": "mixed"},
+                {"id": "z", "classification": 42},
+            ]
+        )
+        results = parse_justification_review(response)
+        assert [r["classification"] for r in results] == [
+            "ALL",
+            "MIXED",
+            "ALL",
+        ]
+
+    def test_parse_classification_always_valid(self):
+        for raw in ["", "CONJUNCTIVE", "any ", "Mixed", None, True]:
+            response = json.dumps([{"id": "x", "classification": raw}])
+            results = parse_justification_review(response)
+            assert results[0]["classification"] in ("ALL", "ANY", "MIXED")
+
     def test_parse_null_fields(self):
         response = json.dumps(
             [
