@@ -99,6 +99,60 @@ class TestBuildStructuredReport:
         assert "Fixed in PR #42" in result
         assert "5 dependent(s)" in result
 
+    def test_retracted_premise_text_not_truncated(self):
+        gated = self._make_gated_data({})
+        long_text = "x" * 500
+        retracted = [
+            {
+                "id": "fixed-bug",
+                "text": long_text,
+                "retract_reason": "Fixed in PR #42",
+                "dependent_count": 5,
+            }
+        ]
+        result = _build_structured_report(10, 5, gated, retracted, {})
+        assert long_text in result
+
+    def test_retracted_premise_reason_not_truncated(self):
+        gated = self._make_gated_data({})
+        long_reason = "y" * 500
+        retracted = [
+            {
+                "id": "fixed-bug",
+                "text": "A bug that existed",
+                "retract_reason": long_reason,
+                "dependent_count": 5,
+            }
+        ]
+        result = _build_structured_report(10, 5, gated, retracted, {})
+        assert long_reason in result
+
+    def test_retracted_premise_pipes_escaped(self):
+        gated = self._make_gated_data({})
+        retracted = [
+            {
+                "id": "fixed-bug",
+                "text": "A | B",
+                "retract_reason": "Fixed | done",
+                "dependent_count": 0,
+            }
+        ]
+        result = _build_structured_report(10, 5, gated, retracted, {})
+        assert "A \\| B" in result
+        assert "Fixed \\| done" in result
+
+    def test_gated_belief_text_not_truncated(self):
+        gated = self._make_gated_data(
+            {
+                "blocker-a": {
+                    "text": "Blocker A text",
+                    "gated": [{"id": "gated-1", "text": "z" * 500}],
+                },
+            }
+        )
+        result = _build_structured_report(10, 5, gated, [], {})
+        assert "z" * 500 in result
+
     def test_includes_active_blockers(self):
         gated = self._make_gated_data()
         details = {"blocker-a": {"dependent_count": 3}}
