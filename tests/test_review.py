@@ -1050,6 +1050,171 @@ class TestCmdReviewBeliefs:
 
         assert not os.path.exists(report_dir)
 
+    def test_report_filename_is_timestamped_prefix(self, db_path, tmp_path):
+        """Report is named review-beliefs-<timestamp>.json with colons stripped."""
+        import os
+        import re
+
+        report_dir = str(tmp_path / "reports")
+        mock_result = self._mock_review([self._valid_review("derived-ab")])
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+
+        reports = os.listdir(report_dir)
+        assert reports == [reports[0]]  # exactly one report
+        # Naming contract: review-beliefs-<ISO timestamp, ':' removed>.json
+        assert re.fullmatch(
+            r"review-beliefs-\d{4}-\d{2}-\d{2}T\d{6}\.json", reports[0]
+        ), reports[0]
+
+        with open(os.path.join(report_dir, reports[0])) as f:
+            report = json.load(f)
+        # The embedded timestamp matches the filename timestamp exactly
+        assert reports[0] == f"review-beliefs-{report['timestamp'].replace(':', '')}.json"
+
+    def test_report_is_indented_json_with_full_contract(self, db_path, tmp_path):
+        """The report is serialized as indent=2 JSON and carries the full contract."""
+        import os
+
+        report_dir = str(tmp_path / "reports")
+        mock_result = self._mock_review([self._valid_review("derived-ab")])
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+
+        reports = os.listdir(report_dir)
+        assert len(reports) == 1
+        with open(os.path.join(report_dir, reports[0])) as f:
+            text = f.read()
+
+        # indent=2 serialization: nested keys are indented two spaces per level
+        assert '\n  "timestamp"' in text
+        assert '\n    "invalid"' in text
+
+        report = json.loads(text)
+        assert report["status"] == "complete"
+        assert report["model"] == "claude"
+        assert report["reviewed"] == 1
+        assert report["total_derived"] == 1
+        assert report["summary"] == {"invalid": 0, "insufficient": 0, "unnecessary": 0}
+        assert report["filters"] == {
+            "belief_ids": None,
+            "min_depth": None,
+            "depends_on": None,
+            "namespace": None,
+            "sample": None,
+            "visible_to": None,
+        }
+        assert [r["id"] for r in report["results"]] == ["derived-ab"]
+
+    def test_report_is_isolated_from_other_dirs_and_db(self, db_path, tmp_path):
+        """The report-dir artifact stays inside its dir and does not touch the DB dir."""
+        import os
+
+        report_dir = str(tmp_path / "reports")
+        mock_result = self._mock_review([self._valid_review("derived-ab")])
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+        ):
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+
+        # Only review-beliefs JSON reports land in the report dir
+        reports = os.listdir(report_dir)
+        assert reports, "expected a report"
+        assert all(
+            f.startswith("review-beliefs-") and f.endswith(".json") for f in reports
+        )
+        # No JSON artifact leaked next to the database
+        files = [
+            f
+            for f in os.listdir(os.path.dirname(db_path))
+            if os.path.isfile(os.path.join(os.path.dirname(db_path), f))
+        ]
+        assert files == ["test.db"]
+
+    def test_report_distinguishes_runs_across_seconds(self, db_path, tmp_path):
+        """Two runs with different timestamps write distinct, per-run reports."""
+        import os
+        from datetime import datetime as _real_datetime
+
+        report_dir = str(tmp_path / "reports")
+        mock_result = self._mock_review([self._valid_review("derived-ab")])
+        clock = {"now": _real_datetime(2024, 1, 1, 12, 0, 0)}
+
+        class _FixedNow(_real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return clock["now"]
+                return _real_datetime.now(tz)
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+            patch("datetime.datetime", _FixedNow),
+        ):
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+            clock["now"] = _real_datetime(2024, 1, 1, 12, 0, 1)
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+
+        reports = sorted(os.listdir(report_dir))
+        assert reports == [
+            "review-beliefs-2024-01-01T120000.json",
+            "review-beliefs-2024-01-01T120001.json",
+        ]
+        # Each report carries its own timestamp
+        for name in reports:
+            with open(os.path.join(report_dir, name)) as f:
+                report = json.load(f)
+            assert name == (
+                f"review-beliefs-{report['timestamp'].replace(':', '')}.json"
+            )
+
+    def test_report_same_second_reuses_filename(self, db_path, tmp_path):
+        """Two runs in the same second resolve to the same report path (overwrite)."""
+        import os
+        from datetime import datetime as _real_datetime
+
+        report_dir = str(tmp_path / "reports")
+        mock_result = self._mock_review([self._valid_review("derived-ab")])
+
+        class _FixedNow(_real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return _real_datetime(2024, 1, 1, 12, 0, 0)
+                return _real_datetime.now(tz)
+
+        with (
+            patch("reasonsforge.llm.shutil.which", return_value="/usr/bin/claude"),
+            patch("reasonsforge.llm.subprocess.run", return_value=mock_result),
+            patch("datetime.datetime", _FixedNow),
+        ):
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+            run_cli("review-beliefs", "--report-dir", report_dir, db_path=db_path)
+
+        reports = os.listdir(report_dir)
+        assert reports == ["review-beliefs-2024-01-01T120000.json"]
+        with open(os.path.join(report_dir, reports[0])) as f:
+            report = json.load(f)
+        assert report["status"] == "complete"
+
+    def _valid_review(self, belief_id):
+        return {
+            "id": belief_id,
+            "valid": True,
+            "sufficient": True,
+            "necessary": True,
+            "unnecessary_antecedents": [],
+            "comment": "ok",
+        }
+
 
 class TestReviewBeliefsMetadata:
     @pytest.fixture
