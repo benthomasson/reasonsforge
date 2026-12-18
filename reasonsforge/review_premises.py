@@ -7,9 +7,9 @@ overgeneralizations, and unsupported claims.
 """
 
 import json
-import sys
 
 from .llm import invoke_model
+from .review import run_review_batches
 
 REVIEW_BATCH_SIZE = 5
 
@@ -174,46 +174,10 @@ def review_premises(
     for i in range(0, len(ordered_ids), batch_size):
         batches.append(ordered_ids[i : i + batch_size])
 
-    all_results = []
-    total_batches = len(batches)
-
-    if parallel > 0:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        with ThreadPoolExecutor(max_workers=parallel) as executor:
-            futures = {
-                executor.submit(
-                    _process_batch, batch, nodes, source_contents, model, timeout
-                ): batch_num
-                for batch_num, batch in enumerate(batches, 1)
-            }
-            for future in as_completed(futures):
-                batch_num = futures[future]
-                try:
-                    results = future.result()
-                    all_results.extend(results)
-                    print(
-                        f"  Batch {batch_num}/{total_batches} complete "
-                        f"({len(results)} results)",
-                        file=sys.stderr,
-                    )
-                    if on_batch is not None:
-                        on_batch(all_results)
-                except Exception as e:
-                    print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
-    else:
-        for batch_num, batch in enumerate(batches, 1):
-            print(
-                f"  Reviewing batch {batch_num}/{total_batches} "
-                f"({len(batch)} premises)...",
-                file=sys.stderr,
-            )
-            try:
-                results = _process_batch(batch, nodes, source_contents, model, timeout)
-                all_results.extend(results)
-                if on_batch is not None:
-                    on_batch(all_results)
-            except Exception as e:
-                print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
-
-    return all_results
+    return run_review_batches(
+        batches,
+        lambda batch: _process_batch(batch, nodes, source_contents, model, timeout),
+        on_batch=on_batch,
+        parallel=parallel,
+        item_label="premises",
+    )

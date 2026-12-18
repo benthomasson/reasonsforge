@@ -9,7 +9,7 @@ import json
 import sys
 
 from .llm import invoke_model
-from .review import format_belief_for_review
+from .review import format_belief_for_review, run_review_batches
 
 REVIEW_BATCH_SIZE = 15
 
@@ -128,6 +128,7 @@ def review_justifications(
         batch_size: Number of beliefs per LLM call.
         min_antecedents: Only review justifications with at least this many antecedents.
         on_batch: Optional callback after each batch.
+        parallel: Number of concurrent workers (0 = sequential).
 
     Returns: list of review result dicts.
     """
@@ -154,47 +155,13 @@ def review_justifications(
     for i in range(0, len(belief_ids), batch_size):
         batches.append(belief_ids[i : i + batch_size])
 
-    all_results = []
-    total_batches = len(batches)
-
-    if parallel > 0:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        with ThreadPoolExecutor(max_workers=parallel) as executor:
-            futures = {
-                executor.submit(_process_batch, batch, nodes, model, timeout): batch_num
-                for batch_num, batch in enumerate(batches, 1)
-            }
-            for future in as_completed(futures):
-                batch_num = futures[future]
-                try:
-                    results = future.result()
-                    all_results.extend(results)
-                    print(
-                        f"  Batch {batch_num}/{total_batches} complete "
-                        f"({len(results)} results)",
-                        file=sys.stderr,
-                    )
-                    if on_batch is not None:
-                        on_batch(all_results)
-                except Exception as e:
-                    print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
-    else:
-        for batch_num, batch in enumerate(batches, 1):
-            print(
-                f"  Reviewing batch {batch_num}/{total_batches} "
-                f"({len(batch)} beliefs)...",
-                file=sys.stderr,
-            )
-            try:
-                results = _process_batch(batch, nodes, model, timeout)
-                all_results.extend(results)
-                if on_batch is not None:
-                    on_batch(all_results)
-            except Exception as e:
-                print(f"  WARN: batch {batch_num} failed: {e}", file=sys.stderr)
-
-    return all_results
+    return run_review_batches(
+        batches,
+        lambda batch: _process_batch(batch, nodes, model, timeout),
+        on_batch=on_batch,
+        parallel=parallel,
+        item_label="beliefs",
+    )
 
 
 def _has_multi_antecedent_sl(node, min_antecedents):

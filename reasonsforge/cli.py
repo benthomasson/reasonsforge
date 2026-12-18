@@ -2757,7 +2757,6 @@ def cmd_build_wiki(args):
 
 
 def cmd_review_beliefs(args):
-    _require_sqlite(args, "review-beliefs")
     import json
     from datetime import datetime
     from .llm import reset_cost_tracker, format_cost_summary, get_cost_summary
@@ -2822,7 +2821,8 @@ def cmd_review_beliefs(args):
         dry_run=args.dry_run,
         on_batch=on_batch,
         include_out=args.include_out,
-        db_path=args.db,
+        parallel=getattr(args, "parallel", 0),
+        **_backend_kwargs(args),
     )
 
     reviews = result["results"]
@@ -2895,14 +2895,16 @@ def cmd_review_beliefs(args):
         for r in invalid:
             reason = f"review-beliefs: {r.get('comment', 'invalid')}"
             try:
-                node_data = api.export_network(db_path=args.db)["nodes"].get(
+                node_data = api.export_network(**_backend_kwargs(args))["nodes"].get(
                     r["id"], {}
                 )
                 if node_data.get("truth_value") == "OUT":
-                    api.set_metadata(r["id"], "retract_reason", reason, db_path=args.db)
+                    api.set_metadata(
+                        r["id"], "retract_reason", reason, **_backend_kwargs(args)
+                    )
                     print(f"  UPDATED reason for {r['id']}")
                 else:
-                    api.retract_node(r["id"], reason=reason, db_path=args.db)
+                    api.retract_node(r["id"], reason=reason, **_backend_kwargs(args))
                     print(f"  RETRACTED {r['id']}")
             except Exception as e:
                 print(f"  ERROR retracting {r['id']}: {e}", file=sys.stderr)
@@ -2922,7 +2924,7 @@ def cmd_review_beliefs(args):
                         missing_property,
                         defeater_type="invalid-inference",
                         defeat_reason_type=reason_type,
-                        db_path=args.db,
+                        **_backend_kwargs(args),
                     )
                     rt = f" [{reason_type}]" if reason_type else ""
                     print(
@@ -2935,7 +2937,7 @@ def cmd_review_beliefs(args):
                         r.get("comment", "invalid"),
                         defeater_type="invalid-inference",
                         defeat_reason_type=reason_type,
-                        db_path=args.db,
+                        **_backend_kwargs(args),
                     )
                     rt = f" [{reason_type}]" if reason_type else ""
                     print(
@@ -2959,7 +2961,6 @@ def cmd_review_beliefs(args):
 
 
 def cmd_review_justifications(args):
-    _require_sqlite(args, "review-justifications")
     from .llm import reset_cost_tracker, format_cost_summary, get_cost_summary
 
     reset_cost_tracker()
@@ -2972,7 +2973,7 @@ def cmd_review_justifications(args):
         timeout=args.timeout,
         min_antecedents=args.min_antecedents,
         parallel=args.parallel,
-        db_path=args.db,
+        **_backend_kwargs(args),
     )
 
     reviews = result["results"]
@@ -3034,7 +3035,6 @@ def cmd_review_justifications(args):
 
 
 def cmd_review_premises(args):
-    _require_sqlite(args, "review-premises")
     import json
     from datetime import datetime
     from .llm import reset_cost_tracker, format_cost_summary, get_cost_summary
@@ -3096,7 +3096,7 @@ def cmd_review_premises(args):
         dry_run=args.dry_run,
         on_batch=on_batch,
         parallel=getattr(args, "parallel", 0),
-        db_path=args.db,
+        **_backend_kwargs(args),
     )
 
     reviews = result["results"]
@@ -3151,7 +3151,7 @@ def cmd_review_premises(args):
                 api.retract_node(
                     r["id"],
                     reason=f"review-premises: {r.get('error_type', 'inaccurate')}: {r.get('comment', '')}",
-                    db_path=args.db,
+                    **_backend_kwargs(args),
                 )
                 print(f"  RETRACTED {r['id']}")
             except Exception as e:
@@ -6016,6 +6016,13 @@ def main():
         "--include-out",
         action="store_true",
         help="Include OUT beliefs (e.g. to re-review previously retracted beliefs)",
+    )
+    p.add_argument(
+        "--parallel",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Number of concurrent LLM workers (0 = sequential)",
     )
 
     # review-justifications
