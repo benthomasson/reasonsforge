@@ -79,6 +79,8 @@ def _request(
     try:
         with urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise RuntimeError(f"Invalid response from {url}: {e}") from e
     except HTTPError as e:
         if e.code == 401:
             raise RuntimeError(
