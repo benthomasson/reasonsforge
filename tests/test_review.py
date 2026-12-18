@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from reasonsforge.review import (
+    DEFEAT_REASON_TYPES,
     format_belief_for_review,
     parse_review_response,
     review_beliefs,
@@ -229,6 +230,42 @@ class TestParseReviewResponse:
         results = parse_review_response(response)
         assert len(results) == 1
         assert results[0]["defeat_reason_type"] == "unsupported-conjunct"
+
+    def test_defeat_reason_type_invalid_rejected(self):
+        response = json.dumps(
+            [
+                {
+                    "id": "derived-ab",
+                    "valid": False,
+                    "defeat_reason_type": "made-up-reason",
+                }
+            ]
+        )
+        results = parse_review_response(response)
+        assert len(results) == 1
+        assert results[0]["defeat_reason_type"] == ""
+
+    def test_defeat_reason_type_non_string_rejected(self):
+        response = json.dumps(
+            [
+                {
+                    "id": "derived-ab",
+                    "valid": False,
+                    "defeat_reason_type": 7,
+                }
+            ]
+        )
+        results = parse_review_response(response)
+        assert len(results) == 1
+        assert results[0]["defeat_reason_type"] == ""
+
+    def test_defeat_reason_type_all_enum_values_accepted(self):
+        for reason_type in DEFEAT_REASON_TYPES:
+            response = json.dumps(
+                [{"id": "derived-ab", "valid": False, "defeat_reason_type": reason_type}]
+            )
+            results = parse_review_response(response)
+            assert results[0]["defeat_reason_type"] == reason_type
 
     def test_skips_items_without_id(self):
         response = json.dumps(
