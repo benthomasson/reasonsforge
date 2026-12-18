@@ -440,6 +440,123 @@ def _invoke_openai(prompt: str, model: str, timeout: int = 300) -> str:
     return text
 
 
+def _invoke_openai_with_tools(
+    prompt: str,
+    model: str,
+    tools: list[dict],
+    timeout: int = 300,
+    instructions: str | None = None,
+    previous_response_id: str | None = None,
+    input_items: list | None = None,
+):
+    """Invoke an OpenAI model with native tool calling via the Responses API.
+
+    Returns (ToolCallResult, response) where response is the raw API response
+    (needed for multi-turn to pass back as input).
+    """
+    from .tool_call_result import ToolCall, ToolCallResult, tools_to_openai_schema
+
+    if not _HAS_OPENAI:
+        raise ImportError(
+            "openai is required for openai: models. "
+            "Install with: pip install 'reasonsforge[openai]'"
+        )
+    openai_model = model.split(":", 1)[1]
+    base_url = os.environ.get("OPENAI_BASE_URL")
+    client = _openai_mod.OpenAI(**{"base_url": base_url} if base_url else {})
+
+    kwargs = {
+        "model": openai_model,
+        "tools": tools_to_openai_schema(tools),
+        "timeout": timeout,
+    }
+    if input_items is not None:
+        kwargs["input"] = input_items
+    else:
+        kwargs["input"] = prompt
+    if instructions is not None:
+        kwargs["instructions"] = instructions
+    if previous_response_id is not None:
+        kwargs["previous_response_id"] = previous_response_id
+
+    response = client.responses.create(**kwargs)
+
+    text = ""
+    tool_calls = []
+    for item in response.output:
+        if item.type == "message":
+            for part in item.content:
+                if hasattr(part, "text"):
+                    text += part.text
+                elif hasattr(part, "refusal") and part.refusal:
+                    text += f"[REFUSAL: {part.refusal}]"
+        elif item.type == "function_call":
+            args_str = getattr(item, "arguments", "{}")
+            try:
+                args = json.loads(args_str) if isinstance(args_str, str) else args_str
+            except json.JSONDecodeError:
+                args = {}
+            tool_calls.append(
+                ToolCall(
+                    name=getattr(item, "name", ""),
+                    arguments=args,
+                    call_id=getattr(item, "call_id", None),
+                )
+            )
+
+    input_tokens = response.usage.input_tokens if response.usage else 0
+    output_tokens = response.usage.output_tokens if response.usage else 0
+    usage = response.usage
+    if usage:
+        if hasattr(usage, "model_dump"):
+            usage_details = usage.model_dump(exclude_none=True)
+        elif isinstance(usage, dict):
+            usage_details = usage
+        else:
+            usage_details = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": getattr(usage, "total_tokens", None),
+            }
+        record_inference_usage(usage_details)
+    _record_cost(model, input_tokens, output_tokens, 0.0)
+    return ToolCallResult(text=text, tool_calls=tool_calls), response
+
+
+def invoke_model_with_tools(
+    prompt: str,
+    tools: list[dict],
+    model: str = "claude",
+    timeout: int = 300,
+    instructions: str | None = None,
+    previous_response_id: str | None = None,
+    input_items: list | None = None,
+):
+    """Invoke a model with native tool calling. Returns ToolCallResult and raw response.
+
+    Currently supports openai: models only. Raises ValueError for other providers.
+    The raw response is returned to support multi-turn: pass response.output
+    plus function_call_output items as input_items on the next call.
+    """
+    if not model.startswith("openai:"):
+        raise ValueError(
+            f"Native tool calling requires an openai: model, got '{model}'. "
+            "Use pseudo-tool-calling for other providers."
+        )
+    with inference_turn(model, prompt) as turn:
+        result, response = _invoke_openai_with_tools(
+            prompt,
+            model,
+            tools,
+            timeout=timeout,
+            instructions=instructions,
+            previous_response_id=previous_response_id,
+            input_items=input_items,
+        )
+        turn.complete(result.text)
+    return result, response
+
+
 def invoke_model(prompt: str, model: str = "claude", timeout: int = 300) -> str:
     """Invoke a model and log the complete request/response turn locally."""
     max_empty_retries = 2
