@@ -393,6 +393,30 @@ def _build_mcp_instructions(mcp_servers):
     return "\n\n".join(parts)
 
 
+def _refresh_mcp_tools(mcp_servers):
+    """Refresh each bridge's tool catalog, then rebuild prompt and dispatch map.
+
+    MCP servers may change their available tools at runtime, so the catalog is
+    re-fetched before each round. Bridges that support ``refresh_tools`` get a
+    fresh catalog; bridges without it (or whose refresh fails) fall back to
+    their cached catalog.
+    """
+    for bridge in mcp_servers:
+        refresh = getattr(bridge, "refresh_tools", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception as e:
+                print(f"  MCP tool refresh failed: {e}", file=sys.stderr)
+
+    tools_section = _build_tools_section(mcp_servers)
+    mcp_tool_map = {}
+    for bridge in mcp_servers:
+        for tool in bridge.list_tools():
+            mcp_tool_map[tool["name"]] = bridge
+    return tools_section, mcp_tool_map
+
+
 def ask(
     question,
     db_path="reasons.db",
@@ -515,16 +539,15 @@ def ask(
     max_iters = MAX_ITERATIONS
 
     if mcp_servers:
-        tools_section = _build_tools_section(mcp_servers)
         mcp_instructions = _build_mcp_instructions(mcp_servers)
-        for bridge in mcp_servers:
-            for tool in bridge.list_tools():
-                mcp_tool_map[tool["name"]] = bridge
         max_iters = max(MAX_ITERATIONS, 5)
 
     tool_history = []
 
     for iteration in range(max_iters):
+        if mcp_servers:
+            tools_section, mcp_tool_map = _refresh_mcp_tools(mcp_servers)
+
         ctx = _full_context()
         if iteration == max_iters - 1:
             prompt = build_final_prompt(question, ctx, tool_history, natural=natural)
