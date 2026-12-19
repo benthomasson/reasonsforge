@@ -1,4 +1,4 @@
-# Reasons Forge
+# ⚒️ Reasons Forge
 
 A belief forge built on Doyle's (1979) Truth Maintenance System. Ingest domain sources, extract beliefs, derive new knowledge, and maintain consistency — all backed by automatic retraction cascades and dependency-directed backtracking.
 
