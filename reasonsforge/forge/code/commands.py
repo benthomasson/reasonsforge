@@ -9094,6 +9094,7 @@ Do NOT change files that are not related to the feature.
         repo_dir=repo_dir,
         db_path=db_path,
         model=model,
+        fallback_prefix="Implement",
     )
     commit_proc = subprocess.run(
         ["git", "commit", "-F", "-"],
@@ -9370,11 +9371,14 @@ def _execute_commit_msg_tool(
 
         elif name == "read_file":
             path = params.get("path", "")
-            full_path = os.path.join(repo_dir, path)
+            full_path = os.path.realpath(os.path.join(repo_dir, path))
+            if not full_path.startswith(os.path.realpath(repo_dir) + os.sep):
+                return f"Error: path escapes repo root: {path}"
             if not os.path.isfile(full_path):
                 return f"Error: file not found: {path}"
             try:
-                content = open(full_path, errors="replace").read()
+                with open(full_path, errors="replace") as f:
+                    content = f.read()
                 if len(content) > 10000:
                     content = (
                         content[:10000]
@@ -9602,6 +9606,7 @@ def generate_commit_message(
     repo_dir: str,
     db_path: str | None = None,
     model: str = "claude",
+    fallback_prefix: str = "Fix",
 ) -> str:
     """Generate a commit message using an agentic loop. Falls back to a simple message."""
 
@@ -9623,4 +9628,4 @@ def generate_commit_message(
     except Exception as e:
         print(f"Warning: commit message agent failed: {e}", file=sys.stderr)
 
-    return f"Fix #{issue_number}: {issue_title[:60]}"
+    return f"{fallback_prefix} #{issue_number}: {issue_title[:60]}"
