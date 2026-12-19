@@ -112,14 +112,15 @@ def filter_beliefs(
     keywords = extract_keywords_from_diff(diff_content)
     total = len(entries)
 
-    if not keywords:
-        if len(beliefs_content) <= max_size:
-            return beliefs_content, total, total
-        return _truncate(beliefs_content, max_size), total, total
-
     active = [
         e for e in entries if include_stale or e["status"] not in ("OUT", "STALE")
     ]
+
+    if not keywords:
+        result = header.rstrip() + "\n\n" + "".join(e["text"] for e in active)
+        if len(result) > max_size:
+            result = _truncate(result, max_size)
+        return result, len(active), total
 
     hit_counts: Counter[str] = Counter()
     for entry in active:
