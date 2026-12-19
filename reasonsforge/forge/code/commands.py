@@ -131,6 +131,7 @@ def _collect_sandbox_read_paths() -> list[str]:
     accessible to subprocess commands.
     """
     import site
+
     paths: list[str] = []
     for attr in ("getsitepackages", "getusersitepackages"):
         func = getattr(site, attr, None)
@@ -6414,13 +6415,34 @@ Do NOT change files that are not related to the issue.
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
-    commit_msg = f"Fix #{issue_number}: {issue_title[:60]}"
-    subprocess.run(
-        ["git", "commit", "-m", commit_msg],
+    belief_id = branch_slug if slug_match else None
+    print("Generating commit message...", file=sys.stderr)
+    commit_msg = generate_commit_message(
+        issue_title=issue_title,
+        issue_body=issue_body,
+        issue_number=issue_number,
+        repo_slug=repo_slug,
+        belief_id=belief_id,
+        repo_dir=repo_dir,
+        db_path=db_path,
+        model=model,
+    )
+    commit_proc = subprocess.run(
+        ["git", "commit", "-F", "-"],
         cwd=repo_dir,
         capture_output=True,
         text=True,
+        input=commit_msg,
     )
+    if commit_proc.returncode != 0:
+        print("Warning: commit failed, retrying with simple message", file=sys.stderr)
+        commit_msg = f"Fix #{issue_number}: {issue_title[:60]}"
+        subprocess.run(
+            ["git", "commit", "-m", commit_msg],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
 
     sha_result = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -9061,13 +9083,35 @@ Do NOT change files that are not related to the feature.
             shutil.rmtree(work_dir, ignore_errors=True)
         sys.exit(0)
 
-    commit_msg = f"Implement #{issue_number}: {issue_title[:60]}"
-    subprocess.run(
-        ["git", "commit", "-m", commit_msg],
+    belief_id = branch_slug if slug_match else None
+    print("Generating commit message...", file=sys.stderr)
+    commit_msg = generate_commit_message(
+        issue_title=issue_title,
+        issue_body=issue_body,
+        issue_number=issue_number,
+        repo_slug=repo_slug,
+        belief_id=belief_id,
+        repo_dir=repo_dir,
+        db_path=db_path,
+        model=model,
+        fallback_prefix="Implement",
+    )
+    commit_proc = subprocess.run(
+        ["git", "commit", "-F", "-"],
         cwd=repo_dir,
         capture_output=True,
         text=True,
+        input=commit_msg,
     )
+    if commit_proc.returncode != 0:
+        print("Warning: commit failed, retrying with simple message", file=sys.stderr)
+        commit_msg = f"Implement #{issue_number}: {issue_title[:60]}"
+        subprocess.run(
+            ["git", "commit", "-m", commit_msg],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+        )
 
     sha_result = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -9181,3 +9225,407 @@ Do NOT change files that are not related to the feature.
         f"\nImplementation complete: issue #{issue_number} → PR #{pr_number} ({pr_url})",
         file=sys.stderr,
     )
+
+
+# ---------------------------------------------------------------------------
+# commit-message agent
+# ---------------------------------------------------------------------------
+
+COMMIT_MSG_MAX_ITERATIONS = 6
+
+COMMIT_MSG_TOOLS = [
+    {
+        "name": "get_diff",
+        "description": "Show the staged git diff (the changes that will be committed).",
+        "parameters": {},
+    },
+    {
+        "name": "read_file",
+        "description": "Read a file from the repository.",
+        "parameters": {
+            "path": "string (file path relative to repo root)",
+        },
+    },
+    {
+        "name": "grep_repo",
+        "description": "Search for a pattern in the repository.",
+        "parameters": {
+            "pattern": "string (grep pattern)",
+            "file_glob": "string (optional file glob, e.g. '*.py')",
+        },
+    },
+    {
+        "name": "show_belief",
+        "description": "Get full details for a belief in the expert knowledge base.",
+        "parameters": {
+            "belief_id": "string (the belief slug)",
+        },
+    },
+    {
+        "name": "explain_belief",
+        "description": "Explain why a belief is IN or OUT by tracing its justification chain.",
+        "parameters": {
+            "belief_id": "string (the belief slug)",
+        },
+    },
+    {
+        "name": "search_beliefs",
+        "description": "Search beliefs by keyword query.",
+        "parameters": {
+            "query": "string (search terms)",
+        },
+    },
+    {
+        "name": "submit_message",
+        "description": "Submit the commit message. This ends the loop.",
+        "parameters": {
+            "subject": "string (first line, imperative mood, max 72 chars)",
+            "body": "string (detailed description of what changed and why)",
+        },
+    },
+]
+
+
+def _build_commit_msg_prompt(
+    issue_title: str,
+    issue_body: str,
+    issue_number: int,
+    repo_slug: str,
+    belief_id: str | None,
+    tool_descriptions: str,
+    conversation_history: str = "",
+) -> str:
+    belief_section = ""
+    if belief_id:
+        belief_section = f"**Belief ID:** `{belief_id}`\n"
+
+    return f"""You are writing a git commit message for a code change that addresses a GitHub issue. The commit message should clearly describe what changed and why, so that someone reading the git log understands the change without reading the diff.
+
+## Available Tools
+
+You can call tools by outputting a ```tool_call``` block:
+
+```tool_call
+{{"name": "tool_name", "params": {{"key": "value"}}}}
+```
+
+You may output multiple tool_call blocks in one response.
+
+Available tools:
+{tool_descriptions}
+
+## Issue
+
+**Repository:** {repo_slug}
+**Issue:** #{issue_number}
+**Title:** {issue_title}
+
+**Body:**
+{issue_body[:4000]}
+
+{belief_section}
+
+## Your Task
+
+Write a commit message for the staged changes. Start by examining the diff with `get_diff`, then optionally read files or search beliefs for context.
+
+The commit message should have:
+- **Subject line**: Imperative mood ("Add X", "Fix Y", "Update Z"), max 72 characters. Reference the issue number.
+- **Body**: 2-5 sentences explaining what changed and why. Mention specific files, functions, or patterns that were modified. Connect the change back to the issue.
+
+Do NOT include generic filler. Be specific about what the code does differently now.
+
+When ready, call `submit_message` with your subject and body.
+
+{conversation_history}
+
+Begin by calling `get_diff` to see what changed."""
+
+
+def _execute_commit_msg_tool(
+    name: str,
+    params: dict,
+    repo_dir: str,
+    db_path: str | None,
+) -> str | None:
+    """Execute a commit message tool call."""
+    try:
+        if name == "get_diff":
+            result = subprocess.run(
+                ["git", "diff", "--cached", "--stat"],
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+            )
+            stat = result.stdout.strip()
+            result = subprocess.run(
+                ["git", "diff", "--cached"],
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+            )
+            diff = result.stdout.strip()
+            if len(diff) > 12000:
+                diff = diff[:12000] + "\n... (truncated)"
+            return f"## Diff stat\n{stat}\n\n## Diff\n{diff}"
+
+        elif name == "read_file":
+            path = params.get("path", "")
+            full_path = os.path.realpath(os.path.join(repo_dir, path))
+            if not full_path.startswith(os.path.realpath(repo_dir) + os.sep):
+                return f"Error: path escapes repo root: {path}"
+            if not os.path.isfile(full_path):
+                return f"Error: file not found: {path}"
+            try:
+                with open(full_path, errors="replace") as f:
+                    content = f.read()
+                if len(content) > 10000:
+                    content = (
+                        content[:10000]
+                        + f"\n... (truncated, {len(content)} chars total)"
+                    )
+                return content
+            except Exception as e:
+                return f"Error reading file: {e}"
+
+        elif name == "grep_repo":
+            pattern = params.get("pattern", "")
+            file_glob = params.get("file_glob", "")
+            grep_args = [
+                "grep",
+                "-rn",
+                "--include",
+                file_glob if file_glob else "*.py",
+                "-E",
+                pattern,
+                ".",
+            ]
+            result = subprocess.run(
+                grep_args,
+                capture_output=True,
+                text=True,
+                cwd=repo_dir,
+            )
+            output = result.stdout.strip()
+            if not output:
+                return f"No matches for: {pattern}"
+            lines = output.split("\n")
+            if len(lines) > 30:
+                output = "\n".join(lines[:30]) + f"\n... ({len(lines)} total matches)"
+            return output
+
+        elif name == "show_belief":
+            if not db_path:
+                return "Error: no expert KB available"
+            belief_id = params.get("belief_id", "")
+            from reasonsforge.api import show_node
+
+            try:
+                node = show_node(belief_id, db_path=db_path)
+                return json.dumps(node, indent=2, default=str)
+            except KeyError:
+                return f"Belief '{belief_id}' not found"
+
+        elif name == "explain_belief":
+            if not db_path:
+                return "Error: no expert KB available"
+            belief_id = params.get("belief_id", "")
+            from reasonsforge.api import explain_node
+
+            try:
+                node = explain_node(belief_id, db_path=db_path)
+                return json.dumps(node, indent=2, default=str)
+            except KeyError:
+                return f"Belief '{belief_id}' not found"
+
+        elif name == "search_beliefs":
+            if not db_path:
+                return "Error: no expert KB available"
+            query = params.get("query", "")
+            from reasonsforge.api import search
+
+            result = search(query=query, db_path=db_path, format="compact")
+            return result
+
+        elif name == "submit_message":
+            return None
+
+        else:
+            return f"Unknown tool: {name}"
+    except Exception as e:
+        return f"Error executing {name}: {e}"
+
+
+async def _agentic_commit_msg(
+    *,
+    issue_title: str,
+    issue_body: str,
+    issue_number: int,
+    repo_slug: str,
+    belief_id: str | None,
+    repo_dir: str,
+    db_path: str | None,
+    model: str = "claude",
+) -> str | None:
+    """Run an agentic loop to generate a commit message. Returns the full message."""
+    from reasonsforge.llm import invoke_model
+
+    async def invoke(prompt, model, timeout=120):
+        return await asyncio.get_event_loop().run_in_executor(
+            None, lambda: invoke_model(prompt, model, timeout=timeout)
+        )
+
+    tool_desc = "\n".join(
+        f"- **{t['name']}**: {t['description']}\n"
+        f"  Parameters: {json.dumps(t['parameters'])}"
+        for t in COMMIT_MSG_TOOLS
+    )
+
+    conversation = ""
+    has_seen_diff = False
+
+    for iteration in range(1, COMMIT_MSG_MAX_ITERATIONS + 1):
+        prompt = _build_commit_msg_prompt(
+            issue_title,
+            issue_body,
+            issue_number,
+            repo_slug,
+            belief_id,
+            tool_desc,
+            conversation,
+        )
+
+        print(
+            f"  Commit message iteration {iteration}/{COMMIT_MSG_MAX_ITERATIONS}...",
+            file=sys.stderr,
+        )
+        response = ""
+        for _attempt in range(3):
+            response = await invoke(prompt, model, timeout=120)
+            if response.strip():
+                break
+            print("    (empty response, retrying...)", file=sys.stderr)
+
+        tool_calls = []
+        for match in TRIAGE_TOOL_CALL_PATTERN.finditer(response):
+            try:
+                call = json.loads(match.group(1))
+                if "name" in call:
+                    tool_calls.append(call)
+            except json.JSONDecodeError:
+                continue
+
+        # Check for submit_message
+        for call in tool_calls:
+            if call.get("name") == "submit_message":
+                if not has_seen_diff:
+                    break
+                p = call.get("params", {})
+                subject = p.get("subject", "").strip()
+                body = p.get("body", "").strip()
+                if subject:
+                    if body:
+                        return f"{subject}\n\n{body}"
+                    return subject
+                print(
+                    "    (submit_message with empty subject, ignoring...)",
+                    file=sys.stderr,
+                )
+
+        non_submit_calls = [c for c in tool_calls if c.get("name") != "submit_message"]
+
+        if not tool_calls:
+            if response.strip():
+                conversation += f"\n\n## Iteration {iteration}\n\n"
+                conversation += f"### Your response:\n{response}\n\n"
+                if not has_seen_diff:
+                    conversation += (
+                        "You MUST call `get_diff` first to see the changes.\n"
+                    )
+                else:
+                    conversation += (
+                        "Call `submit_message` with your subject and body.\n"
+                    )
+                continue
+            return None
+
+        if not non_submit_calls and not has_seen_diff:
+            conversation += f"\n\n## Iteration {iteration}\n\n"
+            conversation += f"### Your response:\n{response}\n\n"
+            conversation += (
+                "You MUST call `get_diff` first before writing a commit message.\n"
+            )
+            continue
+
+        # Execute tools
+        tool_results = []
+        for call in non_submit_calls:
+            name = call.get("name", "")
+            params = call.get("params", {})
+            print(f"    → {name}({json.dumps(params)[:80]})", file=sys.stderr)
+            result = _execute_commit_msg_tool(name, params, repo_dir, db_path)
+            if result is not None:
+                if len(result) > 8000:
+                    result = result[:8000] + "\n... (truncated)"
+                tool_results.append({"name": name, "params": params, "result": result})
+                if name == "get_diff":
+                    has_seen_diff = True
+
+        had_premature_submit = any(
+            c.get("name") == "submit_message" for c in tool_calls
+        )
+
+        conversation += f"\n\n## Iteration {iteration}\n\n"
+        conversation += f"### Your response:\n{response}\n\n"
+        conversation += "### Tool results:\n"
+        for tr in tool_results:
+            conversation += (
+                f"\n**{tr['name']}({json.dumps(tr['params'])}):**\n"
+                f"```\n{tr['result']}\n```\n"
+            )
+        if had_premature_submit:
+            conversation += (
+                "\nYour submit_message was ignored because you hadn't seen "
+                "the diff yet. Review the diff above and call `submit_message`.\n"
+            )
+
+        remaining = COMMIT_MSG_MAX_ITERATIONS - iteration
+        if remaining <= 1:
+            conversation += "\n**Last iteration.** Call `submit_message` now."
+
+    return None
+
+
+def generate_commit_message(
+    *,
+    issue_title: str,
+    issue_body: str,
+    issue_number: int,
+    repo_slug: str,
+    belief_id: str | None = None,
+    repo_dir: str,
+    db_path: str | None = None,
+    model: str = "claude",
+    fallback_prefix: str = "Fix",
+) -> str:
+    """Generate a commit message using an agentic loop. Falls back to a simple message."""
+
+    try:
+        msg = asyncio.run(
+            _agentic_commit_msg(
+                issue_title=issue_title,
+                issue_body=issue_body,
+                issue_number=issue_number,
+                repo_slug=repo_slug,
+                belief_id=belief_id,
+                repo_dir=repo_dir,
+                db_path=db_path,
+                model=model,
+            )
+        )
+        if msg:
+            return msg
+    except Exception as e:
+        print(f"Warning: commit message agent failed: {e}", file=sys.stderr)
+
+    return f"{fallback_prefix} #{issue_number}: {issue_title[:60]}"
