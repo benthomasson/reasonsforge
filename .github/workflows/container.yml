@@ -6,6 +6,7 @@ on:
     paths:
       - "containers/forge-job/**"
       - ".github/workflows/container.yml"
+      - "pyproject.toml"
   pull_request:
     branches: [main]
     paths:
