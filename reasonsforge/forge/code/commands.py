@@ -133,6 +133,12 @@ def _push_state_to_expert(expert_dir: str, state_file: str, pr_number: int) -> b
 
     rel_path = os.path.relpath(dest_file, expert_dir)
     subprocess.run(
+        ["git", "reset", "HEAD"],
+        cwd=expert_dir,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
         ["git", "add", rel_path],
         cwd=expert_dir,
         capture_output=True,
