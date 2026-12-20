@@ -168,8 +168,9 @@ def _push_state_to_expert(expert_dir: str, state_file: str, pr_number: int) -> b
             text=True,
         )
 
+    detail = push_result.stderr.strip() if push_result else "unknown"
     print(
-        "Warning: failed to push PR state to expert repo",
+        f"Warning: failed to push PR state to expert repo: {detail}",
         file=sys.stderr,
     )
     return False
