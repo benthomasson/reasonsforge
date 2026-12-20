@@ -1,5 +1,7 @@
 FROM quay.io/centos/centos:stream9
 
+LABEL org.opencontainers.image.source=https://github.com/benthomasson/reasonsforge
+
 ARG FORGE_USER=forge
 
 # System packages
