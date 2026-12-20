@@ -117,6 +117,64 @@ def _get_db_dir(args) -> str:
     return os.path.dirname(os.path.abspath(_get_db_path(args)))
 
 
+def _push_state_to_expert(expert_dir: str, state_file: str, pr_number: int) -> bool:
+    """Commit and push a PR state file back to the expert repo clone.
+
+    Returns True if the push succeeded.
+    """
+    if not expert_dir or not os.path.isdir(os.path.join(expert_dir, ".git")):
+        return False
+
+    # Copy state file into expert repo
+    dest_dir = os.path.join(expert_dir, ".forge", "code", "prs")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_file = os.path.join(dest_dir, os.path.basename(state_file))
+    shutil.copy2(state_file, dest_file)
+
+    rel_path = os.path.relpath(dest_file, expert_dir)
+    subprocess.run(
+        ["git", "add", rel_path],
+        cwd=expert_dir,
+        capture_output=True,
+        text=True,
+    )
+
+    commit_result = subprocess.run(
+        ["git", "commit", "-m", f"Update PR state for #{pr_number}"],
+        cwd=expert_dir,
+        capture_output=True,
+        text=True,
+    )
+    if commit_result.returncode != 0:
+        return False
+
+    for _attempt in range(2):
+        push_result = subprocess.run(
+            ["git", "push"],
+            cwd=expert_dir,
+            capture_output=True,
+            text=True,
+        )
+        if push_result.returncode == 0:
+            print(
+                f"Pushed PR state for #{pr_number} to expert repo",
+                file=sys.stderr,
+            )
+            return True
+        subprocess.run(
+            ["git", "pull", "--rebase"],
+            cwd=expert_dir,
+            capture_output=True,
+            text=True,
+        )
+
+    print(
+        "Warning: failed to push PR state to expert repo",
+        file=sys.stderr,
+    )
+    return False
+
+
 def _get_lang(args, repo_path=None):
     if not hasattr(args, "_cached_lang"):
         args._cached_lang = detect_language(repo_path or _get_repo(args))
@@ -5665,8 +5723,13 @@ def cmd_review_pr(args):
 
     # Record review in state
     _add_review(pr_state, verdict=verdict, model=models[0])
-    save_pr_state(pr_state, base_dir=db_dir)
+    state_path = save_pr_state(pr_state, base_dir=db_dir)
     print(f"\nReview complete: {verdict}", file=sys.stderr)
+
+    # Push state file to expert repo if available
+    expert_clone_dir = os.path.join(work_dir, "expert")
+    if expert_repo and os.path.isdir(expert_clone_dir):
+        _push_state_to_expert(expert_clone_dir, str(state_path), pr_number)
 
     # Clean up
     shutil.rmtree(work_dir, ignore_errors=True)
@@ -6024,8 +6087,13 @@ Do NOT change files that are not related to the findings.
     if state:
         review_index = len(state["reviews"]) - 1 if state["reviews"] else None
         add_fix(state, commit=commit_sha, summary=commit_msg, review_index=review_index)
-        save_pr_state(state, base_dir=db_dir)
+        state_path = save_pr_state(state, base_dir=db_dir)
         print(f"State updated: {len(state['fixes'])} fix(es) recorded", file=sys.stderr)
+
+        # Push state file to expert repo if available
+        expert_clone_dir = os.path.join(work_dir, "expert")
+        if expert_repo and os.path.isdir(expert_clone_dir):
+            _push_state_to_expert(expert_clone_dir, str(state_path), pr_number)
 
     # Clean up
     if keep_workdir:
@@ -6521,8 +6589,13 @@ Do NOT change files that are not related to the issue.
         issue_url=f"https://github.com/{repo_slug}/issues/{issue_number}",
         expert_repo=expert_repo,
     )
-    save_pr_state(state, base_dir=db_dir)
+    state_path = save_pr_state(state, base_dir=db_dir)
     print(f"State file created for PR #{pr_number}", file=sys.stderr)
+
+    # Push state file to expert repo if available
+    expert_clone_dir = os.path.join(work_dir, "expert")
+    if expert_repo and os.path.isdir(expert_clone_dir):
+        _push_state_to_expert(expert_clone_dir, str(state_path), pr_number)
 
     # Clean up
     if keep_workdir:
@@ -9192,8 +9265,13 @@ Do NOT change files that are not related to the feature.
         issue_url=f"https://github.com/{repo_slug}/issues/{issue_number}",
         expert_repo=expert_repo,
     )
-    save_pr_state(state, base_dir=db_dir)
+    state_path = save_pr_state(state, base_dir=db_dir)
     print(f"State file created for PR #{pr_number}", file=sys.stderr)
+
+    # Push state file to expert repo if available
+    expert_clone_dir = os.path.join(work_dir, "expert")
+    if expert_repo and os.path.isdir(expert_clone_dir):
+        _push_state_to_expert(expert_clone_dir, str(state_path), pr_number)
 
     # Clean up
     if keep_workdir:
