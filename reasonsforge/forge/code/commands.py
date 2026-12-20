@@ -140,7 +140,7 @@ def _push_state_to_expert(expert_dir: str, state_file: str, pr_number: int) -> b
     )
 
     commit_result = subprocess.run(
-        ["git", "commit", "-m", f"Update PR state for #{pr_number}"],
+        ["git", "commit", "-m", f"Update PR state for #{pr_number}", "--", rel_path],
         cwd=expert_dir,
         capture_output=True,
         text=True,
