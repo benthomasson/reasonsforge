@@ -136,8 +136,69 @@ def classify_defeat_reason(defeater_text, defeated_text, model, timeout):
     return ""
 
 
+def _format_node_ref(node_id, nodes, prefix="-"):
+    """Format one node reference line, tolerating missing nodes."""
+    node = nodes.get(node_id)
+    if node:
+        return f"{prefix} {node_id}: {node.get('text', '')}"
+    return f"{prefix} {node_id}: (not found in network)"
+
+
+def _collect_support_chain(node_id, nodes, seen):
+    """Collect transitive antecedents of a belief, in deterministic order.
+
+    Walks the antecedent edges of every justification recursively so the
+    review prompt carries the full justification chain, not just the
+    immediate antecedents. Nodes already displayed (passed in ``seen``,
+    including the root belief) are kept out of the chain but still
+    expanded, so their own support is included. Every node enters the
+    queue at most once, which makes the walk cycle-safe.
+
+    Args:
+        node_id: ID of the belief whose support chain is collected.
+        nodes: Dict of node_id -> node data from export_network().
+        seen: Set of node IDs already shown (mutated in place).
+
+    Returns: list of node IDs in first-encountered order.
+    """
+    chain = []
+    node = nodes.get(node_id)
+    if not node:
+        return chain
+
+    queued = {node_id}
+    queue = []
+    for j in node.get("justifications", []):
+        for ant_id in j.get("antecedents", []):
+            if ant_id not in queued:
+                queued.add(ant_id)
+                queue.append(ant_id)
+
+    i = 0
+    while i < len(queue):
+        current = queue[i]
+        i += 1
+        if current not in seen:
+            seen.add(current)
+            chain.append(current)
+        current_node = nodes.get(current)
+        if not current_node:
+            continue
+        for j in current_node.get("justifications", []):
+            for ant_id in j.get("antecedents", []):
+                if ant_id not in queued:
+                    queued.add(ant_id)
+                    queue.append(ant_id)
+    return chain
+
+
 def format_belief_for_review(node_id, nodes):
-    """Format one derived belief with antecedent texts for LLM review."""
+    """Format one derived belief with antecedent texts for LLM review.
+
+    Includes the full justification chain: immediate antecedents and
+    outlist nodes for each justification, plus the transitive antecedents
+    supporting them.
+    """
     node = nodes.get(node_id)
     if not node:
         return ""
@@ -146,6 +207,7 @@ def format_belief_for_review(node_id, nodes):
     lines.append(f"Claim: {node.get('text', '')}")
 
     justs = node.get("justifications", [])
+    shown = {node_id}
     for ji, j in enumerate(justs):
         antecedents = j.get("antecedents", [])
         outlist = j.get("outlist", [])
@@ -157,23 +219,23 @@ def format_belief_for_review(node_id, nodes):
         if antecedents:
             lines.append("Antecedents:")
             for ant_id in antecedents:
-                ant_node = nodes.get(ant_id)
-                if ant_node:
-                    lines.append(f"- {ant_id}: {ant_node.get('text', '')}")
-                else:
-                    lines.append(f"- {ant_id}: (not found in network)")
+                shown.add(ant_id)
+                lines.append(_format_node_ref(ant_id, nodes))
 
         if outlist:
             lines.append("Unless (must be OUT):")
             for out_id in outlist:
-                out_node = nodes.get(out_id)
-                if out_node:
-                    lines.append(f"- {out_id}: {out_node.get('text', '')}")
-                else:
-                    lines.append(f"- {out_id}: (not found in network)")
+                shown.add(out_id)
+                lines.append(_format_node_ref(out_id, nodes))
 
         if label:
             lines.append(f"Label: {label}")
+
+    chain = _collect_support_chain(node_id, nodes, seen=set(shown))
+    if chain:
+        lines.append("Supporting chain (transitive antecedents):")
+        for chain_id in chain:
+            lines.append(_format_node_ref(chain_id, nodes))
 
     return "\n".join(lines)
 
