@@ -20,6 +20,56 @@ import sys
 from . import api
 from .derive import parse_proposals
 
+_DERIVE_TOOLS = [
+    {
+        "name": "get_belief",
+        "description": "Get full text, justifications, source, and truth value for a specific belief.",
+        "parameters": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "belief ID"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "search_beliefs",
+        "description": "Search for beliefs matching keywords. Returns up to 10 matches with IDs and text.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "search terms"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_dependents",
+        "description": "Get beliefs that depend on this belief as an antecedent.",
+        "parameters": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "belief ID"}},
+            "required": ["id"],
+        },
+    },
+]
+
+_ADVERSARIAL_EXTRA_TOOLS = [
+    {
+        "name": "trace_premises",
+        "description": "Trace backward to find all depth-0 premises that a derived belief rests on.",
+        "parameters": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "belief ID"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "get_nogoods",
+        "description": "List existing contradictions in the network.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+]
+
 TOOL_DEFINITIONS = """
 ## Available Tools
 
@@ -207,7 +257,10 @@ def _format_tool_results(calls, results):
 
 
 def derive_with_tools(seed_prompt, model, db_path, max_rounds=3, timeout=600):
-    """Run derive with pseudo-tool-calling rounds.
+    """Run derive with tool-calling rounds.
+
+    Uses native function calling for openai: models, falls back to
+    pseudo-tool-calling (JSON blocks in text) for other providers.
 
     Args:
         seed_prompt: Initial derive prompt (from build_prompt).
@@ -219,16 +272,25 @@ def derive_with_tools(seed_prompt, model, db_path, max_rounds=3, timeout=600):
     Returns:
         list of proposal dicts (same format as parse_proposals).
     """
-    from .forge.llm import invoke_sync
+    from .forge.llm import invoke_sync, invoke_with_tools_sync
 
+    use_native = model.startswith("openai:")
     all_proposals = {}
-    prompt = seed_prompt + TOOL_DEFINITIONS
+    prompt = seed_prompt + ("" if use_native else TOOL_DEFINITIONS)
 
     for round_num in range(1, max_rounds + 2):
         label = "Seed" if round_num == 1 else f"Search {round_num - 1}/{max_rounds}"
         print(f"  {label} round...", file=sys.stderr)
 
-        response = invoke_sync(prompt, model=model, timeout=timeout)
+        if use_native:
+            tc_result, _raw = invoke_with_tools_sync(
+                prompt, _DERIVE_TOOLS, model=model, timeout=timeout,
+            )
+            response = tc_result.text
+            native_calls = tc_result.tool_calls
+        else:
+            response = invoke_sync(prompt, model=model, timeout=timeout)
+            native_calls = None
 
         proposals = parse_proposals(response)
         if proposals:
@@ -239,7 +301,14 @@ def derive_with_tools(seed_prompt, model, db_path, max_rounds=3, timeout=600):
         if round_num > max_rounds:
             break
 
-        calls = parse_tool_calls(response)
+        if use_native:
+            calls = [
+                {"tool": tc.name, "args": tc.arguments}
+                for tc in native_calls
+            ] if native_calls else []
+        else:
+            calls = parse_tool_calls(response)
+
         if not calls:
             print("    No tool calls — done", file=sys.stderr)
             break
@@ -621,7 +690,9 @@ def adversarial_derive(
 
     Returns list of proposal dicts.
     """
-    from .forge.llm import invoke_sync
+    from .forge.llm import invoke_sync, invoke_with_tools_sync
+
+    use_native = model.startswith("openai:")
 
     prompt, stats = build_adversarial_prompt(
         target_id,
@@ -629,7 +700,10 @@ def adversarial_derive(
         domain=domain,
         budget=budget,
     )
-    prompt += ADVERSARIAL_TOOLS
+    if not use_native:
+        prompt += ADVERSARIAL_TOOLS
+
+    native_tools = _DERIVE_TOOLS + _ADVERSARIAL_EXTRA_TOOLS if use_native else None
 
     print(
         f"  Challenging `{target_id}` — {stats['context_beliefs']} context beliefs, "
@@ -651,7 +725,15 @@ def adversarial_derive(
         label = "Seed" if round_num == 1 else f"Search {round_num - 1}/{max_rounds}"
         print(f"  {label} round...", file=sys.stderr)
 
-        response = invoke_sync(prompt, model=model, timeout=timeout)
+        if use_native:
+            tc_result, _raw = invoke_with_tools_sync(
+                prompt, native_tools, model=model, timeout=timeout,
+            )
+            response = tc_result.text
+            raw_native_calls = tc_result.tool_calls
+        else:
+            response = invoke_sync(prompt, model=model, timeout=timeout)
+            raw_native_calls = None
 
         proposals = parse_proposals(response)
         if proposals:
@@ -665,7 +747,14 @@ def adversarial_derive(
         if round_num > max_rounds:
             break
 
-        calls = parse_tool_calls(response)
+        if use_native:
+            calls = [
+                {"tool": tc.name, "args": tc.arguments}
+                for tc in raw_native_calls
+            ] if raw_native_calls else []
+        else:
+            calls = parse_tool_calls(response)
+
         if not calls:
             print("    No tool calls — done", file=sys.stderr)
             break

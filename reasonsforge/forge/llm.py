@@ -492,6 +492,132 @@ async def _invoke_model(
         return _parse_cli_json(stdout.decode(), model)
 
 
+async def _invoke_openai_with_tools(
+    prompt: str,
+    model: str,
+    tools: list[dict],
+    timeout: int = DEFAULT_TIMEOUT,
+    instructions: str | None = None,
+    input_items: list | None = None,
+):
+    """Invoke an OpenAI model with native tool calling via Chat Completions API.
+
+    Returns (ToolCallResult, raw_response).
+    """
+    from ..tool_call_result import ToolCall, ToolCallResult, tools_to_chat_completions_schema
+
+    if not _HAS_OPENAI:
+        raise ImportError(
+            "openai is required for openai: models. "
+            "Install with: pip install 'reasonsforge[openai]'"
+        )
+    openai_model = model.split(":", 1)[1]
+
+    messages = []
+    if instructions:
+        messages.append({"role": "system", "content": instructions})
+    if input_items is not None:
+        messages.extend(input_items)
+    else:
+        messages.append({"role": "user", "content": prompt})
+
+    def _do_request():
+        base_url = os.environ.get("OPENAI_BASE_URL")
+        client = _openai_mod.OpenAI(**{"base_url": base_url} if base_url else {})
+        return client.chat.completions.create(
+            model=openai_model,
+            messages=messages,
+            tools=tools_to_chat_completions_schema(tools),
+            timeout=timeout,
+        )
+
+    response = await asyncio.get_event_loop().run_in_executor(None, _do_request)
+
+    text = response.choices[0].message.content or ""
+    tool_calls = []
+    if response.choices[0].message.tool_calls:
+        for tc in response.choices[0].message.tool_calls:
+            args_str = tc.function.arguments or "{}"
+            try:
+                args = json.loads(args_str) if isinstance(args_str, str) else args_str
+            except json.JSONDecodeError:
+                args = {}
+            tool_calls.append(
+                ToolCall(
+                    name=tc.function.name,
+                    arguments=args,
+                    call_id=tc.id,
+                )
+            )
+
+    usage = response.usage
+    input_tokens = usage.prompt_tokens if usage else 0
+    output_tokens = usage.completion_tokens if usage else 0
+    if usage:
+        if hasattr(usage, "model_dump"):
+            usage_details = usage.model_dump(exclude_none=True)
+        elif isinstance(usage, dict):
+            usage_details = usage
+        else:
+            usage_details = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": getattr(usage, "total_tokens", None),
+            }
+        record_inference_usage(usage_details)
+    _record_cost(model, input_tokens, output_tokens, 0.0)
+    return ToolCallResult(text=text, tool_calls=tool_calls), response
+
+
+async def invoke_with_tools(
+    prompt: str,
+    tools: list[dict],
+    model: str = "claude",
+    timeout: int = DEFAULT_TIMEOUT,
+    instructions: str | None = None,
+    input_items: list | None = None,
+):
+    """Invoke a model with native tool calling. Returns ToolCallResult and raw response.
+
+    Currently supports openai: models only. Raises ValueError for other providers.
+    For multi-turn, build the messages list with the assistant's tool_calls and
+    tool-role results, then pass as input_items on the next call.
+    """
+    if not model.startswith("openai:"):
+        raise ValueError(
+            f"Native tool calling requires an openai: model, got '{model}'. "
+            "Use pseudo-tool-calling for other providers."
+        )
+    with inference_turn(model, prompt) as turn:
+        result, response = await _invoke_openai_with_tools(
+            prompt,
+            model,
+            tools,
+            timeout=timeout,
+            instructions=instructions,
+            input_items=input_items,
+        )
+        turn.complete(result.text)
+    return result, response
+
+
+def invoke_with_tools_sync(
+    prompt: str,
+    tools: list[dict],
+    model: str = "claude",
+    timeout: int = DEFAULT_TIMEOUT,
+    instructions: str | None = None,
+    input_items: list | None = None,
+):
+    """Synchronous wrapper for invoke_with_tools."""
+    return asyncio.run(
+        invoke_with_tools(
+            prompt, tools, model, timeout,
+            instructions=instructions, input_items=input_items,
+        )
+    )
+
+
 def invoke_sync(
     prompt: str, model: str = "claude", timeout: int = DEFAULT_TIMEOUT
 ) -> str:

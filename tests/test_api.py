@@ -369,10 +369,10 @@ class TestFtsSearch:
         result = api.search("sandbox access duration expiration", db_path=db_path)
         assert "a" in result
 
-    def test_two_term_no_relaxation(self, db_path):
+    def test_two_term_partial_match(self, db_path):
         api.add_node("a", "sandbox access expires", db_path=db_path)
         result = api.search("sandbox quantum", db_path=db_path, format="compact")
-        assert "a" not in result
+        assert "a" in result
 
     def test_no_false_positives(self, db_path):
         api.add_node("a", "the quick brown fox", db_path=db_path)
@@ -427,9 +427,9 @@ class TestFtsSearch:
         call_count = [0]
         original_fts_query = _fts_query
 
-        def counting_fts_query(conn, terms):
+        def counting_fts_query(conn, terms, use_or=False):
             call_count[0] += 1
-            return original_fts_query(conn, terms)
+            return original_fts_query(conn, terms, use_or=use_or)
 
         with mock_patch("reasonsforge.api._fts_query", side_effect=counting_fts_query):
             _fts_search(query, db_path)

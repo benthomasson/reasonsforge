@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from . import api
-from .llm import invoke_model
+from .llm import invoke_model, invoke_model_with_tools
 
 _CITE_RULE = "- Cite belief IDs in [brackets] when referencing specific beliefs."
 _CITE_RULE_NATURAL = "- Do not cite belief IDs. Answer in plain natural language."
@@ -110,19 +110,34 @@ def build_simple_prompt(question, beliefs_context, natural=False):
 def extract_tool_call(text):
     """Extract a tool call from LLM response text.
 
-    Scans each line for valid JSON with a "tool" key.
-    Returns the parsed dict or None.
+    Scans each line for valid JSON with a "tool" key. Handles common
+    model output variations: XML-wrapped tool calls, JSON concatenated
+    with trailing text, and implicit search_beliefs ({"query": "..."}).
     """
+    import re
+
     for line in text.split("\n"):
+        line = line.strip()
+        line = re.sub(r"</?tool_call>", "", line)
+        line = re.sub(r"</\w+>$", "", line)
         line = line.strip()
         if not line.startswith("{"):
             continue
         try:
             obj = json.loads(line)
+        except json.JSONDecodeError:
+            try:
+                decoder = json.JSONDecoder()
+                obj, _ = decoder.raw_decode(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+        if isinstance(obj, dict):
             if "tool" in obj:
                 return obj
-        except json.JSONDecodeError:
-            continue
+            if "query" in obj and "tool" not in obj:
+                return {"tool": "search_beliefs", "query": obj["query"]}
+            if "search_beliefs" in obj and isinstance(obj["search_beliefs"], str):
+                return {"tool": "search_beliefs", "query": obj["search_beliefs"]}
     return None
 
 
@@ -383,6 +398,33 @@ def _build_tools_section(mcp_servers):
     return "\n".join(lines)
 
 
+_SEARCH_BELIEFS_TOOL = {
+    "name": "search_beliefs",
+    "description": "Search the belief network for beliefs matching keywords. Returns up to 10 matches with IDs and text.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "search terms"},
+        },
+        "required": ["query"],
+    },
+}
+
+
+def _build_native_tools(mcp_servers=None):
+    """Build tool schemas for native function calling."""
+    tools = [_SEARCH_BELIEFS_TOOL]
+    if mcp_servers:
+        for bridge in mcp_servers:
+            for tool in bridge.list_tools():
+                tools.append({
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("input_schema", {}),
+                })
+    return tools
+
+
 def _build_mcp_instructions(mcp_servers):
     """Collect server instructions from all MCP servers."""
     parts = []
@@ -513,6 +555,8 @@ def ask(
     mcp_instructions = ""
     mcp_tool_map = {}
     max_iters = MAX_ITERATIONS
+    use_native = model.startswith("openai:")
+    native_tools = None
 
     if mcp_servers:
         tools_section = _build_tools_section(mcp_servers)
@@ -522,11 +566,15 @@ def ask(
                 mcp_tool_map[tool["name"]] = bridge
         max_iters = max(MAX_ITERATIONS, 5)
 
+    if use_native:
+        native_tools = _build_native_tools(mcp_servers)
+
     tool_history = []
 
     for iteration in range(max_iters):
         ctx = _full_context()
-        if iteration == max_iters - 1:
+        is_final = iteration == max_iters - 1
+        if is_final:
             prompt = build_final_prompt(question, ctx, tool_history, natural=natural)
         else:
             prompt = build_ask_prompt(
@@ -534,14 +582,26 @@ def ask(
                 ctx,
                 tool_history,
                 natural=natural,
-                tools_section=tools_section,
-                mcp_instructions=mcp_instructions,
+                tools_section=None if use_native else tools_section,
+                mcp_instructions=mcp_instructions if not use_native else "",
             )
 
         print(f"Synthesizing (round {iteration + 1}/{max_iters})...", file=sys.stderr)
 
         try:
-            response = invoke_model(prompt, model=model, timeout=timeout)
+            if use_native and not is_final:
+                tc_result, _raw = invoke_model_with_tools(
+                    prompt, native_tools, model=model, timeout=timeout,
+                )
+                response_text = tc_result.text
+                tool_calls = [
+                    {"tool": tc.name, **tc.arguments}
+                    for tc in tc_result.tool_calls
+                ]
+            else:
+                response_text = invoke_model(prompt, model=model, timeout=timeout)
+                tc = extract_tool_call(response_text)
+                tool_calls = [tc] if tc else []
         except subprocess.TimeoutExpired:
             print(f"LLM timed out after {timeout}s", file=sys.stderr)
             return _beliefs_or_no_match(ctx)
@@ -549,62 +609,65 @@ def ask(
             print(f"LLM error: {e}", file=sys.stderr)
             return _beliefs_or_no_match(ctx)
 
-        tool_call = extract_tool_call(response)
+        if not tool_calls:
+            return response_text.strip()
 
-        if tool_call is None:
-            return response.strip()
+        for tool_call in tool_calls:
+            tool_name = tool_call.get("tool")
 
-        tool_name = tool_call.get("tool")
+            if tool_name == "search_beliefs":
+                query = tool_call.get("query", "")
+                print(f"  Searching: {query}", file=sys.stderr)
+                result = api.search(query, db_path=db_path, format="markdown")
+                history_result = (
+                    _strip_belief_metadata(result) if natural and result else result
+                )
+                tool_history.append(
+                    {
+                        "tool_label": f'search_beliefs("{query}")',
+                        "result": history_result,
+                    }
+                )
+                if result and result.strip() != "No results found.":
+                    new_context = result
+                    if natural:
+                        new_context = _strip_belief_metadata(new_context)
+                    if beliefs_context:
+                        beliefs_context = beliefs_context + "\n\n---\n\n" + new_context
+                    else:
+                        beliefs_context = new_context
+            elif tool_name in mcp_tool_map:
+                bridge = mcp_tool_map[tool_name]
+                args = {k: v for k, v in tool_call.items() if k != "tool"}
+                print(f"  MCP tool: {tool_name}({json.dumps(args)[:80]})", file=sys.stderr)
+                try:
+                    result = bridge.call_tool(tool_name, args)
+                except Exception as e:
+                    result = f"Error calling {tool_name}: {e}"
+                tool_history.append(
+                    {
+                        "tool_label": f"{tool_name}(...)",
+                        "result": result,
+                    }
+                )
+            else:
+                continue
 
-        if tool_name == "search_beliefs":
-            query = tool_call.get("query", "")
-            print(f"  Searching: {query}", file=sys.stderr)
-            result = api.search(query, db_path=db_path, format="markdown")
-            history_result = (
-                _strip_belief_metadata(result) if natural and result else result
-            )
-            tool_history.append(
-                {
-                    "tool_label": f'search_beliefs("{query}")',
-                    "result": history_result,
-                }
-            )
-            if result and result.strip() != "No results found.":
-                beliefs_context = result
-                if natural:
-                    beliefs_context = _strip_belief_metadata(beliefs_context)
-        elif tool_name in mcp_tool_map:
-            bridge = mcp_tool_map[tool_name]
-            args = {k: v for k, v in tool_call.items() if k != "tool"}
-            print(f"  MCP tool: {tool_name}({json.dumps(args)[:80]})", file=sys.stderr)
-            try:
-                result = bridge.call_tool(tool_name, args)
-            except Exception as e:
-                result = f"Error calling {tool_name}: {e}"
-            tool_history.append(
-                {
-                    "tool_label": f"{tool_name}(...)",
-                    "result": result,
-                }
-            )
-        else:
-            return response.strip()
-
-        if iteration == max_iters - 1:
+        if is_final:
             print("Synthesizing (final)...", file=sys.stderr)
             ctx = _full_context()
             prompt = build_final_prompt(question, ctx, tool_history, natural=natural)
             try:
-                response = invoke_model(prompt, model=model, timeout=timeout)
+                response_text = invoke_model(prompt, model=model, timeout=timeout)
             except subprocess.TimeoutExpired:
                 print(f"LLM timed out after {timeout}s", file=sys.stderr)
                 return _beliefs_or_no_match(ctx)
             except Exception as e:
                 print(f"LLM error: {e}", file=sys.stderr)
                 return _beliefs_or_no_match(ctx)
-            if extract_tool_call(response):
+            if extract_tool_call(response_text):
                 return _beliefs_or_no_match(ctx)
-            return response.strip()
+            return response_text.strip()
 
     return _beliefs_or_no_match(beliefs_context)
 
@@ -758,6 +821,29 @@ def _execute_elevate_tool(tool_name, tool_arg, db_path):
 
 MAX_ELEVATE_ROUNDS = 10
 
+_ELEVATE_TOOLS = [
+    {
+        "name": "search_beliefs",
+        "description": "Search beliefs by keyword query. Returns matching beliefs.",
+        "parameters": {"query": "string"},
+    },
+    {
+        "name": "list_beliefs",
+        "description": "List beliefs whose ID matches a prefix or contains a relational pattern (e.g. 'auth-' for prefix, '-requires-' for relational).",
+        "parameters": {"pattern": "string (ID prefix or relational pattern)"},
+    },
+    {
+        "name": "get_belief",
+        "description": "Get a specific belief by exact ID with its justification chain.",
+        "parameters": {"belief_id": "string (exact belief ID)"},
+    },
+    {
+        "name": "elevate_question",
+        "description": "Submit the final elevated expert-quality question. Call this when you have gathered enough domain knowledge.",
+        "parameters": {"question": "string (the complete elevated question)"},
+    },
+]
+
 
 def elevate_prompt(
     question,
@@ -770,6 +856,9 @@ def elevate_prompt(
 
     Returns (elevated_question, search_count) or (original_question, 0) on failure.
     """
+    use_native = model.startswith("openai:")
+    native_tools = _ELEVATE_TOOLS if use_native else None
+
     user_msg = ELEVATE_USER.format(question=question)
     transcript = f"{ELEVATE_SYSTEM}\n\n{user_msg}"
 
@@ -778,10 +867,51 @@ def elevate_prompt(
         print(f"Elevate round {round_num}...", file=sys.stderr)
 
         try:
-            response = invoke_model(transcript, model=model, timeout=timeout)
+            if use_native:
+                tc_result, _raw = invoke_model_with_tools(
+                    transcript, native_tools, model=model, timeout=timeout,
+                )
+                response = tc_result.text
+                native_calls = tc_result.tool_calls
+            else:
+                response = invoke_model(transcript, model=model, timeout=timeout)
+                native_calls = []
         except (subprocess.TimeoutExpired, Exception) as e:
             print(f"  Elevate LLM error: {e}", file=sys.stderr)
             break
+
+        if use_native and native_calls:
+            for tc in native_calls:
+                if tc.name == "elevate_question":
+                    elevated = tc.arguments.get("question", "")
+                    if elevated.strip():
+                        print(
+                            f"Elevated in {round_num} round(s), {total_searches} search(es)",
+                            file=sys.stderr,
+                        )
+                        return elevated.strip(), total_searches
+
+            transcript += f"\n\nAssistant: {response}\n\n"
+            for tc in native_calls:
+                if tc.name == "elevate_question":
+                    continue
+                _NAME_MAP = {
+                    "search_beliefs": ("search", "query"),
+                    "list_beliefs": ("list", "pattern"),
+                    "get_belief": ("get", "belief_id"),
+                }
+                mapped = _NAME_MAP.get(tc.name)
+                if not mapped:
+                    continue
+                tool_name, arg_key = mapped
+                tool_arg = tc.arguments.get(arg_key, "")
+                print(f"  {tool_name}({tool_arg})", file=sys.stderr)
+                result = _execute_elevate_tool(tool_name, tool_arg, db_path)
+                transcript += (
+                    f'Result of {tool_name}("{tool_arg}"):\n```\n{result}\n```\n\n'
+                )
+                total_searches += 1
+            continue
 
         elevated = _extract_elevated(response)
         if elevated:
