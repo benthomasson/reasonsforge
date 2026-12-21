@@ -34,6 +34,12 @@ run:
 		-e OPENAI_API_KEY=$(OPENAI_API_KEY) \
 		-e MODEL=openai:gpt-4o-mini \
 		$(IMAGE):$(TAG)
+	#
+# Test locally: mount a sources directory and provide an API key
+run-bare:
+	podman run -it \
+		-e TASK_TYPE=$(TASK_TYPE) \
+		$(IMAGE):$(TAG)
 
 clean:
 	podman rmi $(IMAGE):$(TAG) 2>/dev/null || true
