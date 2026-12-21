@@ -4612,7 +4612,7 @@ def main():
     parser.add_argument(
         "--version",
         action="version",
-        version=f"%(prog)s {_pkg_version('reasonsforge')}",
+        version=f"%(prog)s {_pkg_version('reasonsforge')} (Python {sys.version.split()[0]})",
     )
     parser.add_argument(
         "--db", default=api.DEFAULT_DB, help="Path to database (default: reasons.db)"
