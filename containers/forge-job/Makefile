@@ -1,4 +1,4 @@
-IMAGE := ghcr.io/benthomasson/reasonsforge-job
+IMAGE := ghcr.io/benthomasson/reasonsforge
 GCR_IMAGE := us-central1-docker.pkg.dev/forge-pipeline-512303/reasonsforge/forge-job
 TAG := latest
 PLATFORMS := linux/amd64
