@@ -284,6 +284,55 @@ def get_execution_status(
     }
 
 
+def _stream_logs(execution_name: str, *, follow: bool = False, limit: int = 200) -> int:
+    import subprocess as _sp
+
+    parts = execution_name.split("/")
+    project_id = None
+    exec_short = parts[-1] if parts else execution_name
+    for i, p in enumerate(parts):
+        if p == "projects" and i + 1 < len(parts):
+            project_id = parts[i + 1]
+            break
+
+    if not project_id:
+        key_raw = os.environ.get("GCP_SERVICE_ACCOUNT_KEY")
+        if key_raw:
+            try:
+                project_id = json.loads(key_raw).get("project_id")
+            except (json.JSONDecodeError, AttributeError):
+                pass
+
+    if not project_id:
+        print("Error: could not determine project ID", file=sys.stderr)
+        return 1
+
+    log_filter = (
+        f'resource.type="cloud_run_job" AND '
+        f'labels."run.googleapis.com/execution_name"="{exec_short}"'
+    )
+
+    if follow:
+        cmd = ["gcloud", "logging", "tail", log_filter, "--project", project_id]
+    else:
+        cmd = [
+            "gcloud",
+            "logging",
+            "read",
+            log_filter,
+            "--project",
+            project_id,
+            "--format",
+            "value(textPayload)",
+            "--limit",
+            str(limit),
+            "--freshness",
+            "1d",
+        ]
+
+    return _sp.call(cmd)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for ``reasonsforge job``."""
     import argparse
@@ -314,6 +363,9 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--edge-token", default="", help="Edge API token")
     run_p.add_argument("--region", default=None, help="GCP region")
     run_p.add_argument("--job-name", default=None, help="Cloud Run Job name")
+    run_p.add_argument(
+        "-f", "--follow", action="store_true", help="Follow logs after dispatch"
+    )
 
     # --- status ---
     status_p = sub.add_parser("status", help="Check execution status")
@@ -356,6 +408,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         print(f"Dispatched: {result['execution_name']}")
+
+        if args.follow:
+            return _stream_logs(result["execution_name"], follow=True)
+
         return 0
 
     elif args.command == "status":
@@ -375,52 +431,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     elif args.command == "logs":
-        import subprocess as _sp
-
-        parts = args.execution_name.split("/")
-        project_id = None
-        exec_short = parts[-1] if parts else args.execution_name
-        for i, p in enumerate(parts):
-            if p == "projects" and i + 1 < len(parts):
-                project_id = parts[i + 1]
-                break
-
-        if not project_id:
-            key_raw = os.environ.get("GCP_SERVICE_ACCOUNT_KEY")
-            if key_raw:
-                try:
-                    project_id = json.loads(key_raw).get("project_id")
-                except (json.JSONDecodeError, AttributeError):
-                    pass
-
-        if not project_id:
-            print("Error: could not determine project ID", file=sys.stderr)
-            return 1
-
-        log_filter = (
-            f'resource.type="cloud_run_job" AND '
-            f'labels."run.googleapis.com/execution_name"="{exec_short}"'
-        )
-
-        if args.follow:
-            cmd = ["gcloud", "logging", "tail", log_filter, "--project", project_id]
-        else:
-            cmd = [
-                "gcloud",
-                "logging",
-                "read",
-                log_filter,
-                "--project",
-                project_id,
-                "--format",
-                "value(textPayload)",
-                "--limit",
-                str(args.limit),
-                "--freshness",
-                "1d",
-            ]
-
-        return _sp.call(cmd)
+        return _stream_logs(args.execution_name, follow=args.follow, limit=args.limit)
 
     else:
         parser.print_help()
