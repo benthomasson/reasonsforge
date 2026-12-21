@@ -1338,6 +1338,10 @@ case "$TASK_TYPE" in
     fix-issue)
         run_fix_issue
         ;;
+    version)
+        reasonsforge --version
+        python3 --version
+        ;;
     *)
         fail "Unknown task type: $TASK_TYPE"
         ;;
