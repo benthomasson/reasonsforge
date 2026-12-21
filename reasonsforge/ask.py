@@ -136,6 +136,8 @@ def extract_tool_call(text):
                 return obj
             if "query" in obj and "tool" not in obj:
                 return {"tool": "search_beliefs", "query": obj["query"]}
+            if "search_beliefs" in obj and isinstance(obj["search_beliefs"], str):
+                return {"tool": "search_beliefs", "query": obj["search_beliefs"]}
     return None
 
 
@@ -627,9 +629,13 @@ def ask(
                     }
                 )
                 if result and result.strip() != "No results found.":
-                    beliefs_context = result
+                    new_context = result
                     if natural:
-                        beliefs_context = _strip_belief_metadata(beliefs_context)
+                        new_context = _strip_belief_metadata(new_context)
+                    if beliefs_context:
+                        beliefs_context = beliefs_context + "\n\n---\n\n" + new_context
+                    else:
+                        beliefs_context = new_context
             elif tool_name in mcp_tool_map:
                 bridge = mcp_tool_map[tool_name]
                 args = {k: v for k, v in tool_call.items() if k != "tool"}
