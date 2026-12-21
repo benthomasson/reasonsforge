@@ -108,6 +108,7 @@ TASK_TYPES = [
     "explore-propose-accept",
     "file-issues",
     "code-forge",
+    "version",
 ]
 
 
