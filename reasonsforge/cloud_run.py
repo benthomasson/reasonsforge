@@ -342,7 +342,10 @@ def _stream_logs(execution_name: str, *, follow: bool = False, limit: int = 200)
             "1d",
         ]
 
-    return _sp.call(cmd)
+    try:
+        return _sp.call(cmd)
+    except KeyboardInterrupt:
+        return 130
 
 
 def main(argv: list[str] | None = None) -> int:
