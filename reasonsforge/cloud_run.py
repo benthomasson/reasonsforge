@@ -319,6 +319,16 @@ def main(argv: list[str] | None = None) -> int:
     status_p = sub.add_parser("status", help="Check execution status")
     status_p.add_argument("execution_name", help="Execution resource name")
 
+    # --- logs ---
+    logs_p = sub.add_parser("logs", help="Fetch or follow execution logs")
+    logs_p.add_argument("execution_name", help="Execution resource name")
+    logs_p.add_argument(
+        "-f", "--follow", action="store_true", help="Stream logs in real time"
+    )
+    logs_p.add_argument(
+        "-n", "--limit", type=int, default=200, help="Max log entries (default: 200)"
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "run":
@@ -363,6 +373,54 @@ def main(argv: list[str] | None = None) -> int:
         if result.get("log_uri"):
             print(f"Logs: {result['log_uri']}")
         return 0
+
+    elif args.command == "logs":
+        import subprocess as _sp
+
+        parts = args.execution_name.split("/")
+        project_id = None
+        exec_short = parts[-1] if parts else args.execution_name
+        for i, p in enumerate(parts):
+            if p == "projects" and i + 1 < len(parts):
+                project_id = parts[i + 1]
+                break
+
+        if not project_id:
+            key_raw = os.environ.get("GCP_SERVICE_ACCOUNT_KEY")
+            if key_raw:
+                try:
+                    project_id = json.loads(key_raw).get("project_id")
+                except (json.JSONDecodeError, AttributeError):
+                    pass
+
+        if not project_id:
+            print("Error: could not determine project ID", file=sys.stderr)
+            return 1
+
+        log_filter = (
+            f'resource.type="cloud_run_job" AND '
+            f'labels."run.googleapis.com/execution_name"="{exec_short}"'
+        )
+
+        if args.follow:
+            cmd = ["gcloud", "logging", "tail", log_filter, "--project", project_id]
+        else:
+            cmd = [
+                "gcloud",
+                "logging",
+                "read",
+                log_filter,
+                "--project",
+                project_id,
+                "--format",
+                "value(textPayload)",
+                "--limit",
+                str(args.limit),
+                "--freshness",
+                "1d",
+            ]
+
+        return _sp.call(cmd)
 
     else:
         parser.print_help()
