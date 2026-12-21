@@ -115,6 +115,14 @@ fail() {
 trap 'on_error $LINENO' ERR
 set -eE
 
+# ─── Quick tasks that skip all setup ───
+
+if [ "$TASK_TYPE" = "version" ]; then
+    reasonsforge --version
+    python3 --version
+    exit 0
+fi
+
 # ─── Common: claim task ───
 
 if [ -n "$EDGE_BASE_URL" ] && [ -n "$EDGE_TOKEN" ] && [ -n "$TASK_ID" ]; then
@@ -1337,10 +1345,6 @@ case "$TASK_TYPE" in
         ;;
     fix-issue)
         run_fix_issue
-        ;;
-    version)
-        reasonsforge --version
-        python3 --version
         ;;
     *)
         fail "Unknown task type: $TASK_TYPE"
