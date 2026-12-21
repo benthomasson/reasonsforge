@@ -313,7 +313,7 @@ def _stream_logs(execution_name: str, *, follow: bool = False, limit: int = 200)
     )
 
     if follow:
-        cmd = ["gcloud", "logging", "tail", log_filter, "--project", project_id]
+        cmd = ["gcloud", "beta", "logging", "tail", log_filter, "--project", project_id]
     else:
         cmd = [
             "gcloud",
