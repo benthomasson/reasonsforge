@@ -110,19 +110,32 @@ def build_simple_prompt(question, beliefs_context, natural=False):
 def extract_tool_call(text):
     """Extract a tool call from LLM response text.
 
-    Scans each line for valid JSON with a "tool" key.
-    Returns the parsed dict or None.
+    Scans each line for valid JSON with a "tool" key. Handles common
+    model output variations: XML-wrapped tool calls, JSON concatenated
+    with trailing text, and implicit search_beliefs ({"query": "..."}).
     """
+    import re
+
     for line in text.split("\n"):
+        line = line.strip()
+        line = re.sub(r"</?tool_call>", "", line)
+        line = re.sub(r"</\w+>$", "", line)
         line = line.strip()
         if not line.startswith("{"):
             continue
         try:
             obj = json.loads(line)
+        except json.JSONDecodeError:
+            try:
+                decoder = json.JSONDecoder()
+                obj, _ = decoder.raw_decode(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+        if isinstance(obj, dict):
             if "tool" in obj:
                 return obj
-        except json.JSONDecodeError:
-            continue
+            if "query" in obj and "tool" not in obj:
+                return {"tool": "search_beliefs", "query": obj["query"]}
     return None
 
 
@@ -632,7 +645,7 @@ def ask(
                     }
                 )
             else:
-                return response_text.strip()
+                continue
 
         if is_final:
             print("Synthesizing (final)...", file=sys.stderr)

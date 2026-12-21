@@ -3978,7 +3978,7 @@ def search(
 def _fts_query(conn, terms: list[str]) -> list[str]:
     fts_query = " ".join(f'"{t}"' for t in terms)
     cursor = conn.execute(
-        "SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY rank LIMIT 20",
+        "SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY rank LIMIT 50",
         (fts_query,),
     )
     return [row[0] for row in cursor.fetchall()]

@@ -339,7 +339,7 @@ class TestAskWithMockedLLM:
             result = ask("alpha", db_path=db_path)
         assert "a" in result
 
-    def test_unknown_tool_returns_response(self, db_path):
+    def test_unknown_tool_continues_loop(self, db_path):
         run_cli("init", db_path=db_path)
         run_cli("add", "a", "Alpha", db_path=db_path)
 
@@ -348,7 +348,7 @@ class TestAskWithMockedLLM:
             return_value='{"tool": "unknown_tool", "query": "x"}',
         ):
             result = ask("question", db_path=db_path)
-        assert "unknown_tool" in result
+        assert "No matching beliefs" in result or "Alpha" in result
 
     def test_extra_synthesis_timeout_returns_beliefs(self, db_path):
         run_cli("init", db_path=db_path)

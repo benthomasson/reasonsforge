@@ -395,7 +395,13 @@ def _invoke_api(prompt: str, model: str, timeout: int = 300) -> str:
             usage = vars(usage)
         record_inference_usage(usage)
 
-    return response.content
+    content = response.content
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "") if isinstance(block, dict) else str(block)
+            for block in content
+        )
+    return content
 
 
 def _invoke_openai(prompt: str, model: str, timeout: int = 300) -> str:
