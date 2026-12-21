@@ -119,7 +119,7 @@ set -eE
 
 if [ "$TASK_TYPE" = "version" ]; then
     reasonsforge --version
-    python3 --version
+    uv python list --only-installed 2>/dev/null || python3 --version
     exit 0
 fi
 
