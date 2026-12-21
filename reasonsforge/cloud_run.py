@@ -309,11 +309,23 @@ def _stream_logs(execution_name: str, *, follow: bool = False, limit: int = 200)
 
     log_filter = (
         f'resource.type="cloud_run_job" AND '
-        f'labels."run.googleapis.com/execution_name"="{exec_short}"'
+        f'labels."run.googleapis.com/execution_name"="{exec_short}" AND '
+        f"NOT log_name:cloudaudit"
     )
+    fmt = 'value[separator=" "](timestamp.date("%H:%M:%S"),textPayload)'
 
     if follow:
-        cmd = ["gcloud", "beta", "logging", "tail", log_filter, "--project", project_id]
+        cmd = [
+            "gcloud",
+            "beta",
+            "logging",
+            "tail",
+            log_filter,
+            "--project",
+            project_id,
+            "--format",
+            fmt,
+        ]
     else:
         cmd = [
             "gcloud",
@@ -323,7 +335,7 @@ def _stream_logs(execution_name: str, *, follow: bool = False, limit: int = 200)
             "--project",
             project_id,
             "--format",
-            "value(textPayload)",
+            fmt,
             "--limit",
             str(limit),
             "--freshness",
