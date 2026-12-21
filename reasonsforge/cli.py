@@ -4702,9 +4702,21 @@ def main():
     jp.add_argument("--edge-token", default="", help="Edge API token")
     jp.add_argument("--region", default=None, help="GCP region")
     jp.add_argument("--job-name", default=None, help="Cloud Run Job name")
+    jp.add_argument(
+        "-f", "--follow", action="store_true", help="Follow logs after dispatch"
+    )
 
     jp = job_sub.add_parser("status", help="Check execution status")
     jp.add_argument("execution_name", help="Execution resource name")
+
+    jp = job_sub.add_parser("logs", help="Fetch or follow execution logs")
+    jp.add_argument("execution_name", help="Execution resource name")
+    jp.add_argument(
+        "-f", "--follow", action="store_true", help="Stream logs in real time"
+    )
+    jp.add_argument(
+        "-n", "--limit", type=int, default=200, help="Max log entries (default: 200)"
+    )
 
     # init
     p = sub.add_parser("init", help="Initialize a new RMS database")
@@ -6802,7 +6814,7 @@ def main():
 
 
 def _dispatch_job(args):
-    from .cloud_run import dispatch, get_execution_status
+    from .cloud_run import dispatch, get_execution_status, _stream_logs
 
     if args.job_command == "run":
         try:
@@ -6826,6 +6838,8 @@ def _dispatch_job(args):
             print(f"Error: {result['error']}", file=sys.stderr)
             sys.exit(1)
         print(f"Dispatched: {result['execution_name']}")
+        if args.follow:
+            sys.exit(_stream_logs(result["execution_name"], follow=True))
     elif args.job_command == "status":
         result = get_execution_status(args.execution_name)
         if "error" in result:
@@ -6838,8 +6852,16 @@ def _dispatch_job(args):
             print(f"Completed: {result['completion_time']}")
         if result.get("log_uri"):
             print(f"Logs: {result['log_uri']}")
+    elif args.job_command == "logs":
+        sys.exit(
+            _stream_logs(
+                args.execution_name,
+                follow=args.follow,
+                limit=args.limit,
+            )
+        )
     else:
-        print("Usage: reasonsforge job <run|status>", file=sys.stderr)
+        print("Usage: reasonsforge job <run|status|logs>", file=sys.stderr)
         sys.exit(1)
 
 
