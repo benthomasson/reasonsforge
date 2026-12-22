@@ -466,6 +466,8 @@ def cmd_review(args) -> None:
     fixing_beliefs = getattr(args, "fixing_beliefs", None) or []
     ci_status_file = getattr(args, "ci_status_file", None)
     json_review = getattr(args, "json_review", False)
+    no_belief_impact = getattr(args, "no_belief_impact", False)
+    max_belief_size = getattr(args, "max_belief_size", None)
 
     if fixing_beliefs:
         print(
@@ -524,7 +526,12 @@ def cmd_review(args) -> None:
     if beliefs:
         raw_beliefs = read_file_content(beliefs)
         if raw_beliefs:
-            beliefs_content, kept, total = filter_beliefs(raw_beliefs, diff_content)
+            filter_kwargs = {}
+            if max_belief_size is not None:
+                filter_kwargs["max_size"] = max_belief_size
+            beliefs_content, kept, total = filter_beliefs(
+                raw_beliefs, diff_content, **filter_kwargs
+            )
             print(
                 f"Loaded beliefs from {beliefs} ({kept}/{total} relevant)",
                 file=sys.stderr,
@@ -1160,7 +1167,7 @@ def cmd_review(args) -> None:
 
     # Belief impact phase
     belief_impacts = []
-    if beliefs_content and diff_content:
+    if beliefs_content and diff_content and not no_belief_impact:
         impact_prompt = build_belief_impact_prompt(diff_content, beliefs_content)
         if impact_prompt:
             print("\n=== Belief impact analysis ===", file=sys.stderr)
@@ -1314,9 +1321,7 @@ def cmd_review(args) -> None:
                 for mr in result.reviews:
                     mr.summary = summary_text
                     break
-                with open(
-                    os.path.join(output_dir, "summary-response.txt"), "w"
-                ) as f:
+                with open(os.path.join(output_dir, "summary-response.txt"), "w") as f:
                     f.write(summary_response)
                 print(f"Generated summary: {summary_text[:80]}...", file=sys.stderr)
 

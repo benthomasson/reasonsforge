@@ -735,6 +735,19 @@ def register_forge_type_commands(parent_subparsers):
         dest="json_review",
         help="Use structured JSON review output with in-loop belief validation",
     )
+    cs.add_argument(
+        "--no-belief-impact",
+        action="store_true",
+        dest="no_belief_impact",
+        help="Skip belief impact analysis phase (reduces prompt size)",
+    )
+    cs.add_argument(
+        "--max-belief-size",
+        type=int,
+        default=None,
+        dest="max_belief_size",
+        help="Max size in bytes for filtered beliefs content (default: 200000)",
+    )
 
     # fix-filenames — repair case-colliding summary filenames
     cs = code_sub.add_parser(
