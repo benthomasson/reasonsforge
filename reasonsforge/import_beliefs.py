@@ -305,6 +305,7 @@ def import_into_network(
                     nodes=valid_nodes,
                     discovered=ng["discovered"],
                     resolution=ng["resolution"],
+                    label=ng.get("label", ""),
                 )
                 network.nogoods.append(nogood)
                 existing_nogood_ids.add(nogood.id)
