@@ -160,6 +160,124 @@ class TestFormatBeliefForReview:
         assert "### premise-a" in result
         assert "Antecedents:" not in result
 
+    def test_includes_transitive_antecedents(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("derived-deep", nodes)
+        assert "Supporting chain (transitive antecedents):" in result
+        assert "derived-ab: A and B together imply AB" in result
+        assert "premise-a: A is true" in result
+        assert "premise-b: B is true" in result
+
+    def test_transitive_chain_shows_own_antecedents(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("derived-deep", nodes)
+        # derived-ab derives from premise-a and premise-b, so those texts
+        # must be present alongside derived-ab in the supporting chain.
+        assert result.index("derived-ab:") < result.index("premise-a: A is true")
+
+    def test_no_chain_section_when_antecedents_are_premises(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("derived-ab", nodes)
+        assert "Supporting chain" not in result
+
+    def test_chain_excludes_immediate_antecedents(self):
+        nodes = _make_nodes()
+        result = format_belief_for_review("derived-deep", nodes)
+        antecedent_section = result.split("Antecedents:")[1].split(
+            "Supporting chain (transitive antecedents):"
+        )[0]
+        assert "derived-ab" in antecedent_section
+        chain_section = result.split("Supporting chain (transitive antecedents):")[1]
+        # Immediate antecedents are not repeated in the chain section.
+        assert "derived-ab" not in chain_section
+        assert "premise-c" not in chain_section
+        # Neither is the belief itself.
+        assert "Deep conclusion from AB" not in chain_section
+        assert "premise-a: A is true" in chain_section
+        assert "premise-b: B is true" in chain_section
+
+    def test_chain_cycle_safe(self):
+        nodes = _make_nodes()
+        nodes["loop-a"] = {
+            "text": "Loop A",
+            "truth_value": "IN",
+            "justifications": [
+                {
+                    "type": "SL",
+                    "antecedents": ["loop-b", "premise-a"],
+                    "outlist": [],
+                    "label": "",
+                }
+            ],
+        }
+        nodes["loop-b"] = {
+            "text": "Loop B",
+            "truth_value": "IN",
+            "justifications": [
+                {
+                    "type": "SL",
+                    "antecedents": ["loop-a", "derived-deep"],
+                    "outlist": [],
+                    "label": "",
+                }
+            ],
+        }
+        result = format_belief_for_review("loop-a", nodes)
+        assert "loop-b: Loop B" in result
+        assert "derived-ab: A and B together imply AB" in result
+        # Each node appears at most once despite the cycle, and the root
+        # belief is never echoed into its own supporting chain.
+        assert result.count("loop-b: Loop B") == 1
+        assert "Claim: Loop A" in result
+        assert result.count("### loop-a") == 1
+
+    def test_chain_missing_transitive_antecedent_graceful(self):
+        nodes = _make_nodes()
+        nodes["derived-ab"]["justifications"][0]["antecedents"] = [
+            "premise-a",
+            "nonexistent",
+        ]
+        nodes["derived-missing"] = {
+            "text": "Rests on a broken chain",
+            "truth_value": "IN",
+            "justifications": [
+                {
+                    "type": "SL",
+                    "antecedents": ["derived-ab"],
+                    "outlist": [],
+                    "label": "",
+                }
+            ],
+        }
+        result = format_belief_for_review("derived-missing", nodes)
+        assert "nonexistent: (not found in network)" in result
+
+    def test_chain_respects_multiple_justifications(self):
+        nodes = _make_nodes()
+        nodes["derived-multi"] = {
+            "text": "Two support paths",
+            "truth_value": "IN",
+            "justifications": [
+                {
+                    "type": "SL",
+                    "antecedents": ["derived-ab"],
+                    "outlist": [],
+                    "label": "path one",
+                },
+                {
+                    "type": "SL",
+                    "antecedents": ["derived-deep"],
+                    "outlist": [],
+                    "label": "path two",
+                },
+            ],
+        }
+        result = format_belief_for_review("derived-multi", nodes)
+        # Both justification paths' deeper support must appear.
+        assert "premise-a: A is true" in result
+        assert "premise-c: C is true" in result
+        assert "Deep conclusion from AB" in result
+
 
 class TestParseReviewResponse:
     def test_parses_valid_json(self):
