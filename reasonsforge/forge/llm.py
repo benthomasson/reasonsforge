@@ -371,15 +371,39 @@ async def _invoke_openai(prompt: str, model: str, timeout: int) -> str:
     def _do_request():
         base_url = os.environ.get("OPENAI_BASE_URL")
         client = _openai_mod.OpenAI(**{"base_url": base_url} if base_url else {})
-        return client.chat.completions.create(
-            model=openai_model,
-            messages=[{"role": "user", "content": prompt}],
-            timeout=timeout,
-        )
+        messages = [{"role": "user", "content": prompt}]
+        if os.environ.get("REASONSFORGE_OPENAI_STREAM") != "1":
+            response = client.chat.completions.create(
+                model=openai_model, messages=messages, timeout=timeout
+            )
+            return response.choices[0].message.content or "", response.usage, None
 
-    response = await asyncio.get_event_loop().run_in_executor(None, _do_request)
-    text = response.choices[0].message.content or ""
-    usage = response.usage
+        parts = []
+        usage = None
+        finish_reason = None
+        with client.chat.completions.create(
+            model=openai_model,
+            messages=messages,
+            timeout=timeout,
+            stream=True,
+            stream_options={"include_usage": True},
+        ) as stream:
+            for chunk in stream:
+                # The final usage chunk can arrive after finish_reason with no choices.
+                if chunk.usage is not None:
+                    usage = chunk.usage
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                if choice.delta and choice.delta.content:
+                    parts.append(choice.delta.content)
+                if choice.finish_reason is not None:
+                    finish_reason = choice.finish_reason
+        return "".join(parts), usage, finish_reason or "interrupted"
+
+    text, usage, finish_reason = await asyncio.get_event_loop().run_in_executor(
+        None, _do_request
+    )
     input_tokens = usage.prompt_tokens if usage else 0
     output_tokens = usage.completion_tokens if usage else 0
     if usage:
@@ -395,6 +419,12 @@ async def _invoke_openai(prompt: str, model: str, timeout: int) -> str:
             }
         record_inference_usage(usage_details)
     _record_cost(model, input_tokens, output_tokens, 0.0)
+    if finish_reason == "interrupted":
+        raise RuntimeError("Chat Completions stream ended without a finish reason")
+    if finish_reason and not text.strip():
+        raise RuntimeError(
+            f"Chat Completions stream returned no content ({finish_reason})"
+        )
     return text
 
 

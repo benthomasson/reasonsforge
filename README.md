@@ -230,6 +230,17 @@ and model output; both log files are ignored by git. Set
 `REASONSFORGE_LOGS_DIR` to use a different directory. Pipeline step logs also
 prefix each captured stderr line with a UTC timestamp.
 
+## Streaming through an OpenAI-compatible gateway
+
+Set `REASONSFORGE_OPENAI_STREAM=1` when long generations hit a gateway idle timeout.
+Forge jobs consume Chat Completions chunks on the worker thread and request
+`stream_options.include_usage`. The synchronous client reads the final Responses
+event. Both still return a single answer. Reasoning deltas are ignored.
+
+Enable this only for endpoints supporting the corresponding streaming API and
+options. An interrupted stream raises an error instead of resubmitting the prompt.
+Unset the variable to restore the default non-streaming requests.
+
 ## Tests
 
 ```bash

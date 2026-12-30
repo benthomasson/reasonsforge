@@ -408,11 +408,26 @@ def _invoke_openai(prompt: str, model: str, timeout: int = 300) -> str:
     openai_model = model.split(":", 1)[1]
     base_url = os.environ.get("OPENAI_BASE_URL")
     client = _openai_mod.OpenAI(**{"base_url": base_url} if base_url else {})
-    response = client.responses.create(
-        model=openai_model,
-        input=prompt,
-        timeout=timeout,
-    )
+    if os.environ.get("REASONSFORGE_OPENAI_STREAM") == "1":
+        with client.responses.create(
+            model=openai_model, input=prompt, timeout=timeout, stream=True
+        ) as stream:
+            for event in stream:
+                if event.type == "response.completed":
+                    response = event.response
+                    break
+                if event.type in ("response.failed", "response.incomplete", "error"):
+                    raise RuntimeError(f"Responses stream failed: {event.type}")
+            else:
+                raise RuntimeError(
+                    "Responses stream ended without a completed response"
+                )
+    else:
+        response = client.responses.create(
+            model=openai_model,
+            input=prompt,
+            timeout=timeout,
+        )
     text = ""
     for item in response.output:
         if item.type == "message":
